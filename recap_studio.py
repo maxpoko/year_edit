@@ -1,16 +1,30 @@
+"""Editorial Recap Studio — desktop app.
+
+Renders a 9:16 beat-synced photo & video collage from a .zip archive using
+Pillow + OpenCV + FFmpeg, with a local Liquid Glass UI hosted in pywebview.
+"""
 import io
 import json
 import os
 import random
+import secrets
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
+import webbrowser
 import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-import webview
+from urllib.parse import urlsplit
+
 from PIL import Image, ImageDraw, ImageFont, ImageOps
+
+try:
+    import webview  # pywebview
+    WEBVIEW_SUPPORTED = True
+except ImportError:
+    WEBVIEW_SUPPORTED = False
 
 try:
     import pillow_heif
@@ -27,6 +41,33 @@ except ImportError:
 
 IMAGE_EXTS = (".jpg", ".jpeg", ".png", ".webp", ".heic", ".heif")
 VIDEO_EXTS = (".mp4", ".mov", ".m4v", ".avi", ".webm")
+
+# Skip absurdly large entries rather than exhausting RAM (e.g. a 4K screen recording).
+MAX_ENTRY_BYTES = 1024 * 1024 * 1024  # 1 GiB
+# Allow big phone panoramas, but still guard against decompression bombs.
+Image.MAX_IMAGE_PIXELS = 250_000_000
+
+DEFAULTS = {
+    "bpm": 136,
+    "seed": 42,
+    "cycles": 2,
+    "fps": 30,
+    "audio_start": "0:00",
+    "intro_text": "this year was",
+    "center_text": "this year was SO fun",
+    "flash_1": "SO",
+    "flash_2": "was",
+    "outro_text": "wishing u an even more fun 27",
+    "signature": "with love - your name",
+    "header_left": "how things have changed",
+    "header_right": "but not really",
+    "year_footer": "2026",
+}
+ALLOWED_FPS = (24, 30, 60)
+
+
+class RenderCancelled(Exception):
+    """Raised internally to unwind a render when the user hits Cancel."""
 
 
 # ==============================================================================
@@ -88,13 +129,53 @@ def load_font(size: int, custom_path: str | None = None) -> ImageFont.FreeTypeFo
         return ImageFont.load_default()
 
 
-def extract_video_frames(raw_bytes: bytes, ext: str, max_frames: int = 24) -> list[Image.Image]:
-    if not CV2_SUPPORTED:
-        return []
-    tmp_path = None
-    frames = []
+_CV2_ROTATIONS = {}
+if CV2_SUPPORTED:
+    _CV2_ROTATIONS = {
+        90: cv2.ROTATE_90_CLOCKWISE,
+        180: cv2.ROTATE_180,
+        270: cv2.ROTATE_90_COUNTERCLOCKWISE,
+    }
+
+
+def _enable_capture_autorotate(cap) -> int:
+    """Ask OpenCV to honour the clip's rotation metadata.
+
+    Returns the rotation (0/90/180/270, clockwise) that still has to be applied
+    by hand: 0 when OpenCV rotates frames itself, otherwise the angle stored in
+    the container (phones record portrait clips as landscape + a rotate flag).
+    """
+    meta_prop = getattr(cv2, "CAP_PROP_ORIENTATION_META", None)
+    auto_prop = getattr(cv2, "CAP_PROP_ORIENTATION_AUTO", None)
+    if meta_prop is None:
+        return 0  # Very old OpenCV: no way to read the flag.
+    if auto_prop is not None:
+        try:
+            cap.set(auto_prop, 1)
+            if cap.get(auto_prop) > 0:
+                return 0  # Backend applies the rotation for us.
+        except cv2.error:
+            pass
     try:
-        with tempfile.NamedTemporaryFile(suffix=ext, delete=False) as tmp:
+        angle = int(round(cap.get(meta_prop))) % 360
+    except (cv2.error, ValueError, OverflowError):
+        return 0
+    return angle if angle in _CV2_ROTATIONS else 0
+
+
+def extract_video_frames(raw_bytes: bytes, ext: str, max_frames: int = 24, rng: random.Random | None = None) -> list[Image.Image]:
+    """Decode a short burst of frames from a clip. Never raises: returns [] for
+    corrupt, empty, or unsupported files."""
+    if not CV2_SUPPORTED or not raw_bytes:
+        return []
+    rng = rng or random.Random()
+    tmp_path = None
+    cap = None
+    frames: list[Image.Image] = []
+    try:
+        # delete=False + close before opening: Windows won't let OpenCV open a file
+        # that is still held open by NamedTemporaryFile.
+        with tempfile.NamedTemporaryFile(suffix=ext or ".mp4", delete=False) as tmp:
             tmp.write(raw_bytes)
             tmp_path = tmp.name
 
@@ -102,27 +183,58 @@ def extract_video_frames(raw_bytes: bytes, ext: str, max_frames: int = 24) -> li
         if not cap.isOpened():
             return []
 
-        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        src_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
+        manual_rotation = _enable_capture_autorotate(cap)
+
+        total = cap.get(cv2.CAP_PROP_FRAME_COUNT)
+        total = int(total) if total and total == total and total > 0 else 0  # guard NaN / negative
+        src_fps = cap.get(cv2.CAP_PROP_FPS)
+        if not src_fps or src_fps != src_fps or src_fps <= 0 or src_fps > 1000:
+            src_fps = 30.0
         step = 2 if src_fps >= 50 else 1
 
         needed = max_frames * step
+        seeked = False
         if total > needed + 10:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, random.randint(0, total - needed))
+            seeked = bool(cap.set(cv2.CAP_PROP_POS_FRAMES, rng.randint(0, total - needed)))
 
         grabbed = 0
-        while len(frames) < max_frames:
+        failures = 0
+        # Bound the loop so a broken stream that keeps returning junk can't spin forever.
+        while len(frames) < max_frames and grabbed < needed * 4 + 50:
             ret, bgr = cap.read()
-            if not ret:
-                break
+            if not ret or bgr is None or bgr.size == 0:
+                if seeked and not frames:
+                    # Some containers (e.g. VFR .mov) report a bogus frame count, so
+                    # the random seek lands past the end. Retry from the start once.
+                    seeked = False
+                    cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                    continue
+                failures += 1
+                if failures > 3 or not frames:
+                    break
+                continue
             if grabbed % step == 0:
-                rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                if bgr.ndim == 2:
+                    rgb = cv2.cvtColor(bgr, cv2.COLOR_GRAY2RGB)
+                elif bgr.shape[2] == 4:
+                    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGRA2RGB)
+                else:
+                    rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                if manual_rotation:
+                    rgb = cv2.rotate(rgb, _CV2_ROTATIONS[manual_rotation])
                 img = Image.fromarray(rgb)
                 img.thumbnail((720, 720), Image.Resampling.BILINEAR)
                 frames.append(img)
             grabbed += 1
-        cap.release()
+    except Exception:
+        return []
     finally:
+        # Release before unlinking: on Windows the open capture locks the temp file.
+        if cap is not None:
+            try:
+                cap.release()
+            except Exception:
+                pass
         if tmp_path and os.path.exists(tmp_path):
             try:
                 os.unlink(tmp_path)
@@ -131,39 +243,67 @@ def extract_video_frames(raw_bytes: bytes, ext: str, max_frames: int = 24) -> li
     return frames
 
 
-def load_media_from_zip(zip_path: str, include_videos: bool = True, progress_cb=None):
+def _decode_photo(raw: bytes) -> Image.Image:
+    img = Image.open(io.BytesIO(raw))
+    # JPEG fast path: let libjpeg decode at a reduced scale instead of full 12-48MP.
+    img.draft("RGB", (2160, 2160))
+    img = ImageOps.exif_transpose(img)
+    if img.mode in ("RGBA", "LA", "P"):
+        img = img.convert("RGBA")
+        bg = Image.new("RGB", img.size, "#FFFFFF")
+        bg.paste(img, mask=img.getchannel("A"))
+        img = bg
+    else:
+        img = img.convert("RGB")
+    img.thumbnail((1080, 1080), Image.Resampling.LANCZOS)
+    return img
+
+
+def load_media_from_zip(zip_path: str, include_videos: bool = True, progress_cb=None, cancel_event: threading.Event | None = None, seed: int = 0):
     allowed_exts = IMAGE_EXTS + (VIDEO_EXTS if include_videos else ())
     media_items, photo_count, video_count = [], 0, 0
+    clip_rng = random.Random(seed)
 
-    with zipfile.ZipFile(zip_path, "r") as zf:
+    try:
+        zf = zipfile.ZipFile(zip_path, "r")
+    except zipfile.BadZipFile:
+        raise ValueError("That file isn't a valid ZIP archive (it may be incomplete or corrupt).")
+    except OSError as exc:
+        raise ValueError(f"Could not open the ZIP file: {exc}")
+
+    with zf:
         entries = [
-            name for name in zf.namelist()
-            if not name.endswith("/")
-            and "__MACOSX" not in name
-            and not os.path.basename(name).startswith(".")
-            and name.lower().endswith(allowed_exts)
+            info for info in zf.infolist()
+            if not info.is_dir()
+            and "__MACOSX" not in info.filename
+            and not os.path.basename(info.filename).startswith(".")
+            and info.filename.lower().endswith(allowed_exts)
         ]
         if not entries:
             raise ValueError("No supported photos or videos found inside that ZIP file.")
 
         total = len(entries)
-        for idx, name in enumerate(sorted(entries)):
-            ext = os.path.splitext(name)[1].lower()
+        for idx, info in enumerate(sorted(entries, key=lambda i: i.filename)):
+            if cancel_event is not None and cancel_event.is_set():
+                raise RenderCancelled()
+            ext = os.path.splitext(info.filename)[1].lower()
             try:
-                raw = zf.read(name)
+                if info.file_size > MAX_ENTRY_BYTES:
+                    raise ValueError("entry too large")
+                raw = zf.read(info)
                 if ext in IMAGE_EXTS:
-                    img = Image.open(io.BytesIO(raw))
-                    img = ImageOps.exif_transpose(img).convert("RGB")
-                    img.thumbnail((1080, 1080), Image.Resampling.LANCZOS)
-                    media_items.append([img])
+                    media_items.append([_decode_photo(raw)])
                     photo_count += 1
                 elif ext in VIDEO_EXTS and include_videos:
-                    v_frames = extract_video_frames(raw, ext, max_frames=24)
+                    v_frames = extract_video_frames(raw, ext, max_frames=24, rng=clip_rng)
                     if v_frames:
                         media_items.append(v_frames)
                         video_count += 1
             except Exception:
-                continue
+                # Corrupt / encrypted / unsupported entry: skip it and keep going.
+                pass
+            finally:
+                raw = None
             if progress_cb:
                 progress_cb(idx + 1, total)
 
@@ -255,22 +395,37 @@ def draw_editorial_card(canvas, draw, rect, photo, micro_font, label_font, month
 # ==============================================================================
 # RENDER ENGINE
 # ==============================================================================
+def _ffmpeg_install_hint() -> str:
+    if sys.platform == "win32":
+        return "winget install Gyan.FFmpeg (then restart your terminal)"
+    if sys.platform == "darwin":
+        return "brew install ffmpeg"
+    return "sudo apt install ffmpeg (or your distro's equivalent)"
+
+
 def render_recap_video(cfg: dict, status_cb, progress_cb, cancel_event: threading.Event):
-    if not shutil.which("ffmpeg"):
-        raise RuntimeError("FFmpeg not found on PATH. Install with 'winget install Gyan.FFmpeg' and restart.")
+    """Render the recap. Returns True on success, False if cancelled."""
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise RuntimeError(f"FFmpeg not found on PATH. Install it with: {_ffmpeg_install_hint()}")
 
     out_dir = os.path.dirname(os.path.abspath(cfg["output_path"]))
-    if out_dir and not os.path.exists(out_dir):
+    if out_dir:
         os.makedirs(out_dir, exist_ok=True)
 
     status_cb("Unpacking photos & videos from ZIP...")
-    media_items, p_cnt, v_cnt = load_media_from_zip(
-        cfg["zip_path"],
-        include_videos=cfg["include_videos"],
-        progress_cb=lambda cur, tot: progress_cb((cur / tot) * 25.0),
-    )
+    try:
+        media_items, p_cnt, v_cnt = load_media_from_zip(
+            cfg["zip_path"],
+            include_videos=cfg["include_videos"],
+            progress_cb=lambda cur, tot: progress_cb((cur / tot) * 25.0),
+            cancel_event=cancel_event,
+            seed=cfg["seed"],
+        )
+    except RenderCancelled:
+        return False
     if cancel_event.is_set():
-        return
+        return False
 
     status_cb(f"Loaded {p_cnt} photos & {v_cnt} videos. Encoding...")
 
@@ -320,7 +475,7 @@ def render_recap_video(cfg: dict, status_cb, progress_cb, cancel_event: threadin
     last_quarter_beat = -1
 
     cmd = [
-        "ffmpeg", "-y",
+        ffmpeg_bin, "-hide_banner", "-loglevel", "error", "-y",
         "-f", "rawvideo", "-vcodec", "rawvideo",
         "-s", f"{W}x{H}", "-pix_fmt", "rgb24", "-r", str(FPS),
         "-i", "-",
@@ -331,23 +486,29 @@ def render_recap_video(cfg: dict, status_cb, progress_cb, cancel_event: threadin
             cmd += ["-ss", f"{cfg['audio_start']:.3f}"]
         cmd += ["-i", cfg["audio_path"]]
 
-    cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "fast"]
+    cmd += ["-map", "0:v:0"]
     if has_audio:
-        cmd += ["-c:a", "aac", "-b:a", "192k", "-t", f"{duration:.3f}"]
-    cmd += [cfg["output_path"]]
+        cmd += ["-map", "1:a:0?"]
+    cmd += ["-c:v", "libx264", "-pix_fmt", "yuv420p", "-crf", "18", "-preset", "fast",
+            "-movflags", "+faststart"]
+    if has_audio:
+        cmd += ["-c:a", "aac", "-b:a", "192k"]
+    cmd += ["-t", f"{duration:.3f}", cfg["output_path"]]
 
     with tempfile.TemporaryFile() as stderr_file:
-        popen_kwargs = {"stdin": subprocess.PIPE, "stderr": stderr_file}
+        popen_kwargs = {"stdin": subprocess.PIPE, "stdout": subprocess.DEVNULL, "stderr": stderr_file}
         if sys.platform == "win32":
             popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
 
         proc = subprocess.Popen(cmd, **popen_kwargs)
+        cancelled = False
+        pipe_broken = False
 
         try:
             for frame_idx in range(total_frames):
                 if cancel_event.is_set():
-                    proc.terminate()
-                    return
+                    cancelled = True
+                    break
 
                 t = frame_idx / FPS
                 b = t / beat_sec
@@ -432,21 +593,56 @@ def render_recap_video(cfg: dict, status_cb, progress_cb, cancel_event: threadin
                     draw_multicolor_sentence(draw, outro_words, (W // 2, H // 2 - 40), font_title)
                     draw_centered_word(draw, cfg["signature"], (W // 2, H // 2 + 110), font_sig, "#FF4D00")
 
-                proc.stdin.write(canvas.tobytes())
+                try:
+                    proc.stdin.write(canvas.tobytes())
+                except (BrokenPipeError, OSError):
+                    # FFmpeg exited early (bad audio file, unwritable path, ...).
+                    # Its stderr is reported below.
+                    pipe_broken = True
+                    break
 
                 if frame_idx % 5 == 0 or frame_idx == total_frames - 1:
                     pct = 25.0 + ((frame_idx + 1) / total_frames) * 75.0
                     progress_cb(pct)
                     status_cb(f"Rendering frame {frame_idx + 1} / {total_frames}  ({p_cnt} pics, {v_cnt} vids)")
-
+        except BaseException:
+            cancelled = True  # Unexpected Python error: kill FFmpeg, drop the partial file.
+            raise
         finally:
-            if proc.stdin:
-                proc.stdin.close()
-            proc.wait()
-            if not cancel_event.is_set() and proc.returncode != 0:
-                stderr_file.seek(0)
-                err_txt = stderr_file.read().decode(errors="ignore")
-                raise RuntimeError(f"FFmpeg error:\n{err_txt[-500:]}")
+            if cancelled:
+                try:
+                    proc.kill()
+                except OSError:
+                    pass
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except (BrokenPipeError, OSError):
+                pipe_broken = True
+            try:
+                proc.wait(timeout=120)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                proc.wait()
+            if cancelled:
+                _remove_quietly(cfg["output_path"])
+
+        if cancelled:
+            return False
+        if pipe_broken or proc.returncode != 0:
+            stderr_file.seek(0)
+            err_txt = stderr_file.read().decode(errors="ignore").strip()
+            _remove_quietly(cfg["output_path"])
+            raise RuntimeError(f"FFmpeg error (exit code {proc.returncode}):\n{err_txt[-800:] or 'no details'}")
+    return True
+
+
+def _remove_quietly(path: str):
+    try:
+        if path and os.path.isfile(path):
+            os.remove(path)
+    except OSError:
+        pass
 
 
 # ==============================================================================
@@ -488,14 +684,100 @@ def _native_dialog(kind: str) -> str:
         )
         + "print(p or ''); r.destroy()"
     )
-    kwargs = {"capture_output": True, "text": True}
+    # Force UTF-8 so non-ASCII paths (e.g. "Café 2026.zip") survive the round trip
+    # on Windows, where the default console code page would mangle or crash on them.
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUTF8="1")
+    kwargs = {"capture_output": True, "text": True, "encoding": "utf-8", "errors": "replace", "env": env}
     if sys.platform == "win32":
         kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
     res = subprocess.run([sys.executable, "-c", script], **kwargs)
+    if res.returncode != 0:
+        detail = (res.stderr or "").strip().splitlines()
+        hint = detail[-1] if detail else f"exit code {res.returncode}"
+        if "tkinter" in (res.stderr or "").lower():
+            hint += " (install Tk for Python, e.g. 'sudo apt install python3-tk', or paste the path manually)"
+        raise RuntimeError(hint)
     return res.stdout.strip()
 
 
+def _clean_text(value, default: str, max_len: int = 80) -> str:
+    if value is None:
+        return default
+    return str(value).replace("\r", " ").replace("\n", " ")[:max_len]
+
+
+def _build_render_config(raw_cfg: dict) -> dict:
+    """Validate the UI payload. Raises ValueError with a user-facing message."""
+    zip_path = str(raw_cfg.get("zip_path") or "").strip().strip('"')
+    out_path = str(raw_cfg.get("output_path") or "").strip().strip('"')
+    audio_path = str(raw_cfg.get("audio_path") or "").strip().strip('"') or None
+    font_path = str(raw_cfg.get("font_path") or "").strip().strip('"') or None
+
+    if not zip_path or not os.path.isfile(zip_path):
+        raise ValueError("Please select a valid .zip file containing your media.")
+    if not out_path:
+        raise ValueError("Please choose where to save the output .mp4.")
+    out_path = os.path.abspath(os.path.expanduser(out_path))
+    if os.path.isdir(out_path):
+        out_path = os.path.join(out_path, "year_recap.mp4")
+    if not os.path.splitext(out_path)[1]:
+        out_path += ".mp4"
+    if audio_path and not os.path.isfile(audio_path):
+        raise ValueError(f"Audio file not found:\n{audio_path}")
+    if font_path and not os.path.isfile(font_path):
+        raise ValueError(f"Font file not found:\n{font_path}")
+    for p in (zip_path, audio_path):
+        if p and os.path.normcase(os.path.abspath(p)) == os.path.normcase(out_path):
+            raise ValueError("The output path would overwrite one of your input files.")
+
+    try:
+        bpm = float(raw_cfg.get("bpm", DEFAULTS["bpm"]))
+        if bpm != bpm:  # NaN
+            raise ValueError
+    except (TypeError, ValueError):
+        raise ValueError("BPM must be a number between 40 and 240.")
+    bpm = max(40.0, min(240.0, bpm))
+
+    try:
+        seed = int(float(raw_cfg.get("seed", DEFAULTS["seed"])))
+    except (TypeError, ValueError, OverflowError):
+        raise ValueError("Shuffle seed must be a whole number.")
+
+    try:
+        cycles = max(1, min(6, int(raw_cfg.get("cycles", DEFAULTS["cycles"]))))
+        fps = int(raw_cfg.get("fps", DEFAULTS["fps"]))
+    except (TypeError, ValueError):
+        raise ValueError("Cycles and FPS must be whole numbers.")
+    if fps not in ALLOWED_FPS:
+        fps = DEFAULTS["fps"]
+
+    audio_start = parse_time_to_seconds(raw_cfg.get("audio_start", DEFAULTS["audio_start"]))
+
+    cfg = {
+        "zip_path": zip_path,
+        "include_videos": bool(raw_cfg.get("include_videos", True)),
+        "audio_path": audio_path,
+        "audio_start": audio_start,
+        "output_path": out_path,
+        "font_path": font_path,
+        "bpm": bpm,
+        "cycles": cycles,
+        "fps": fps,
+        "seed": seed,
+    }
+    for key in ("intro_text", "center_text", "flash_1", "flash_2", "outro_text",
+                "signature", "header_left", "header_right", "year_footer"):
+        cfg[key] = _clean_text(raw_cfg.get(key), DEFAULTS[key])
+    return cfg
+
+
+_RENDER_THREAD: threading.Thread | None = None
+_SESSION_TOKEN = secrets.token_urlsafe(24)
+
+
 class StudioHandler(BaseHTTPRequestHandler):
+    server_version = "RecapStudio/1.0"
+
     def log_message(self, format, *args):
         pass  # Keep terminal clean
 
@@ -504,36 +786,71 @@ class StudioHandler(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
         self.end_headers()
         self.wfile.write(body)
 
     def _read_json(self) -> dict:
-        length = int(self.headers.get("Content-Length", "0"))
-        if length <= 0:
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
             return {}
-        return json.loads(self.rfile.read(length).decode("utf-8"))
+        if length <= 0 or length > 1_000_000:
+            return {}
+        try:
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return {}
+        return data if isinstance(data, dict) else {}
+
+    def _host_ok(self) -> bool:
+        # Blocks DNS-rebinding: only accept requests addressed to our loopback port.
+        port = self.server.server_address[1]
+        return self.headers.get("Host", "") in (f"127.0.0.1:{port}", f"localhost:{port}")
+
+    def _api_authorized(self) -> bool:
+        # Custom header => cross-origin pages can't call the API without a CORS
+        # preflight, which this server never approves.
+        return self._host_ok() and secrets.compare_digest(
+            self.headers.get("X-Studio-Token", ""), _SESSION_TOKEN
+        )
 
     def do_GET(self):
-        if self.path == "/":
-            body = LIQUID_GLASS_HTML.encode("utf-8")
+        path = urlsplit(self.path).path
+        if not self._host_ok():
+            self.send_error(403)
+            return
+        if path == "/":
+            body = LIQUID_GLASS_HTML.replace("__STUDIO_TOKEN__", _SESSION_TOKEN).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
             self.end_headers()
             self.wfile.write(body)
-        elif self.path == "/api/defaults":
+        elif not self._api_authorized():
+            self.send_error(403)
+        elif path == "/api/defaults":
             self._send_json({
                 "output_path": get_default_output_path(),
                 "cv2_supported": CV2_SUPPORTED,
+                "heif_supported": HEIF_SUPPORTED,
+                "ffmpeg_found": bool(shutil.which("ffmpeg")),
             })
-        elif self.path == "/api/status":
+        elif path == "/api/status":
             with _STATE_LOCK:
                 self._send_json(dict(_RENDER_STATE))
         else:
             self.send_error(404)
 
     def do_POST(self):
-        if self.path == "/api/pick":
+        global _RENDER_THREAD
+        path = urlsplit(self.path).path
+        if not self._api_authorized():
+            self.send_error(403)
+            return
+
+        if path == "/api/pick":
             data = self._read_json()
             kind = data.get("kind", "")
             if kind not in ("zip", "audio", "font", "output"):
@@ -545,47 +862,19 @@ class StudioHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 self._send_json({"path": "", "error": str(exc)}, 500)
 
-        elif self.path == "/api/render":
-            raw_cfg = self._read_json()
-            zip_path = (raw_cfg.get("zip_path") or "").strip()
-            out_path = (raw_cfg.get("output_path") or "").strip()
-            if not zip_path or not os.path.exists(zip_path):
-                self._send_json({"ok": False, "error": "Please select a valid .zip file containing your media."})
+        elif path == "/api/render":
+            with _STATE_LOCK:
+                busy = _RENDER_STATE["running"]
+            if busy:
+                self._send_json({"ok": False, "error": "A render is already in progress."})
                 return
-            if not out_path:
-                self._send_json({"ok": False, "error": "Please choose where to save the output .mp4."})
-                return
-
             try:
-                bpm = max(40, min(240, int(raw_cfg.get("bpm", 136))))
-                seed = int(raw_cfg.get("seed", 42))
-                audio_start = parse_time_to_seconds(raw_cfg.get("audio_start", "0:00"))
+                cfg = _build_render_config(self._read_json())
             except ValueError as exc:
                 self._send_json({"ok": False, "error": str(exc)})
                 return
 
-            cfg = {
-                "zip_path": zip_path,
-                "include_videos": bool(raw_cfg.get("include_videos", True)),
-                "audio_path": (raw_cfg.get("audio_path") or "").strip() or None,
-                "audio_start": audio_start,
-                "output_path": out_path,
-                "font_path": (raw_cfg.get("font_path") or "").strip() or None,
-                "bpm": bpm,
-                "cycles": int(raw_cfg.get("cycles", 2)),
-                "fps": int(raw_cfg.get("fps", 30)),
-                "seed": seed,
-                "intro_text": raw_cfg.get("intro_text", "this year was"),
-                "center_text": raw_cfg.get("center_text", "this year was SO fun"),
-                "flash_1": raw_cfg.get("flash_1", "SO"),
-                "flash_2": raw_cfg.get("flash_2", "was"),
-                "outro_text": raw_cfg.get("outro_text", "wishing u an even more fun 27"),
-                "signature": raw_cfg.get("signature", "with love - max"),
-                "header_left": raw_cfg.get("header_left", "how things have changed"),
-                "header_right": raw_cfg.get("header_right", "but not really"),
-                "year_footer": raw_cfg.get("year_footer", "2026"),
-            }
-
+            out_path = cfg["output_path"]
             _CANCEL_EVENT.clear()
             _set_state(
                 running=True,
@@ -598,25 +887,32 @@ class StudioHandler(BaseHTTPRequestHandler):
 
             def worker():
                 try:
-                    render_recap_video(
+                    finished = render_recap_video(
                         cfg,
                         status_cb=lambda m: _set_state(status=m),
                         progress_cb=lambda p: _set_state(progress=p),
                         cancel_event=_CANCEL_EVENT,
                     )
-                    if _CANCEL_EVENT.is_set():
+                    if not finished:
                         _set_state(running=False, progress=0.0, status="Render cancelled.", cancelled=True)
                     else:
                         _set_state(running=False, progress=100.0, status=f"Done! Saved to {out_path}", done_path=out_path)
+                except MemoryError:
+                    _set_state(running=False, status="Error during render.",
+                               error="Ran out of memory. Try turning off video clips or splitting the ZIP.")
                 except Exception as exc:
-                    _set_state(running=False, status="Error during render.", error=str(exc))
+                    _set_state(running=False, status="Error during render.", error=str(exc) or exc.__class__.__name__)
 
-            threading.Thread(target=worker, daemon=True).start()
-            self._send_json({"ok": True})
+            _RENDER_THREAD = threading.Thread(target=worker, name="recap-render", daemon=True)
+            _RENDER_THREAD.start()
+            self._send_json({"ok": True, "output_path": out_path})
 
-        elif self.path == "/api/cancel":
-            _CANCEL_EVENT.set()
-            _set_state(status="Cancelling...")
+        elif path == "/api/cancel":
+            with _STATE_LOCK:
+                running = _RENDER_STATE["running"]
+            if running:
+                _CANCEL_EVENT.set()
+                _set_state(status="Cancelling...")
             self._send_json({"ok": True})
 
         else:
@@ -726,6 +1022,7 @@ LIQUID_GLASS_HTML = """<!DOCTYPE html>
     justify-content: space-between;
     gap: 8px;
     min-height: 0;
+    overflow-y: auto;
   }
 
   .section-title {
@@ -871,7 +1168,7 @@ LIQUID_GLASS_HTML = """<!DOCTYPE html>
           <p>9:16 beat-synced photo &amp; video collage</p>
         </div>
       </div>
-      <div class="pill-badge" id="estBadge">⏱ ~18.3s • 41 beats</div>
+      <div class="pill-badge" id="estBadge">⏱ ~18.3s • 41.5 beats</div>
     </div>
 
     <div class="grid">
@@ -935,7 +1232,7 @@ LIQUID_GLASS_HTML = """<!DOCTYPE html>
         <div class="row-2">
           <div class="field">
             <label>Song BPM</label>
-            <input type="number" id="bpm" class="mono" value="136" min="40" max="240" oninput="updateEst()" />
+            <input type="number" id="bpm" class="mono" value="136" min="40" max="240" step="any" oninput="updateEst()" />
           </div>
           <div class="field">
             <label>Shuffle Seed</label>
@@ -983,7 +1280,7 @@ LIQUID_GLASS_HTML = """<!DOCTYPE html>
           </div>
           <div class="field">
             <label>Outro Signature</label>
-            <input type="text" id="signature" class="mono" value="with love - max" />
+            <input type="text" id="signature" class="mono" value="with love - your name" />
           </div>
         </div>
 
@@ -1033,14 +1330,35 @@ LIQUID_GLASS_HTML = """<!DOCTYPE html>
 
 <script>
   const state = { cycles: 2, fps: 30 };
+  const TOKEN = '__STUDIO_TOKEN__';
   let pollTimer = null;
 
+  function api(path, body) {
+    const opts = { headers: { 'X-Studio-Token': TOKEN } };
+    if (body !== undefined) {
+      opts.method = 'POST';
+      opts.headers['Content-Type'] = 'application/json';
+      opts.body = JSON.stringify(body);
+    }
+    return fetch(path, opts).then(res => {
+      if (!res.ok && res.status !== 400 && res.status !== 500) throw new Error('HTTP ' + res.status);
+      return res.json();
+    });
+  }
+
   async function initDefaults() {
+    updateEst();
     try {
-      const res = await fetch('/api/defaults');
-      const defs = await res.json();
+      const defs = await api('/api/defaults');
       document.getElementById('outputPath').value = defs.output_path;
-      updateEst();
+      if (!defs.ffmpeg_found) {
+        document.getElementById('statusText').textContent = '⚠ FFmpeg not found on PATH — install it before rendering.';
+      }
+      if (!defs.cv2_supported) {
+        const t = document.getElementById('includeVideos');
+        t.checked = false;
+        t.disabled = true;
+      }
     } catch (e) {
       console.error(e);
     }
@@ -1055,20 +1373,17 @@ LIQUID_GLASS_HTML = """<!DOCTYPE html>
   }
 
   function updateEst() {
-    const bpm = Math.max(40, parseInt(document.getElementById('bpm').value || 136, 10));
+    let bpm = parseFloat(document.getElementById('bpm').value);
+    if (!isFinite(bpm)) bpm = 136;
+    bpm = Math.max(40, Math.min(240, bpm));
     const beats = 3 + state.cycles * 15 + 4 + 4.5;
     const sec = (beats * (60 / bpm)).toFixed(1);
-    document.getElementById('estBadge').textContent = `⏱ ~${sec}s • ${Math.round(beats)} beats`;
+    document.getElementById('estBadge').textContent = `⏱ ~${sec}s • ${beats} beats`;
   }
 
   async function pick(kind) {
     try {
-      const res = await fetch('/api/pick', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ kind }),
-      });
-      const data = await res.json();
+      const data = await api('/api/pick', { kind });
       if (data.error) {
         alert('File dialog error: ' + data.error);
         return;
@@ -1105,12 +1420,7 @@ LIQUID_GLASS_HTML = """<!DOCTYPE html>
     };
 
     try {
-      const res = await fetch('/api/render', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(cfg),
-      });
-      const data = await res.json();
+      const data = await api('/api/render', cfg);
       if (!data.ok) {
         alert(data.error);
         return;
@@ -1126,8 +1436,13 @@ LIQUID_GLASS_HTML = """<!DOCTYPE html>
   }
 
   async function cancelRender() {
-    await fetch('/api/cancel', { method: 'POST' });
+    document.getElementById('cancelBtn').disabled = true;
     document.getElementById('statusText').textContent = 'Cancelling...';
+    try {
+      await api('/api/cancel', {});
+    } catch (e) {
+      console.error(e);
+    }
   }
 
   function setProgress(pct) {
@@ -1146,8 +1461,7 @@ LIQUID_GLASS_HTML = """<!DOCTYPE html>
     if (pollTimer) clearInterval(pollTimer);
     pollTimer = setInterval(async () => {
       try {
-        const res = await fetch('/api/status');
-        const st = await res.json();
+        const st = await api('/api/status');
         document.getElementById('statusText').textContent = st.status;
         setProgress(st.progress);
 
@@ -1164,7 +1478,7 @@ LIQUID_GLASS_HTML = """<!DOCTYPE html>
       } catch (e) {
         console.error(e);
       }
-    }, 200);
+    }, 250);
   }
 </script>
 </body>
@@ -1172,18 +1486,47 @@ LIQUID_GLASS_HTML = """<!DOCTYPE html>
 """
 
 
-if __name__ == "__main__":
-    server = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
-    port = server.server_address[1]
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+def _shutdown_render(timeout: float = 10.0):
+    """Cancel any in-flight render so FFmpeg is terminated and partial files removed."""
+    _CANCEL_EVENT.set()
+    thread = _RENDER_THREAD
+    if thread is not None and thread.is_alive():
+        thread.join(timeout)
 
-    webview.create_window(
-        "Editorial Recap Studio",
-        url=f"http://127.0.0.1:{port}",
-        width=980,
-        height=690,
-        min_size=(920, 660),
-        background_color="#090A12",
-    )
-    webview.start()
-    server.shutdown()
+
+def main():
+    # Bind to loopback only, on a random free port: the API is never exposed to the network.
+    server = ThreadingHTTPServer(("127.0.0.1", 0), StudioHandler)
+    server.daemon_threads = True
+    port = server.server_address[1]
+    url = f"http://127.0.0.1:{port}/"
+    server_thread = threading.Thread(target=server.serve_forever, name="recap-http", daemon=True)
+    server_thread.start()
+
+    try:
+        if WEBVIEW_SUPPORTED:
+            webview.create_window(
+                "Editorial Recap Studio",
+                url=url,
+                width=980,
+                height=690,
+                min_size=(920, 660),
+                background_color="#090A12",
+            )
+            webview.start()
+        else:
+            print("pywebview is not installed — opening the studio in your browser instead.")
+            print(f"  {url}\nPress Ctrl+C here to quit.")
+            webbrowser.open(url)
+            while server_thread.is_alive():
+                server_thread.join(0.5)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        _shutdown_render()
+        server.shutdown()
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()
