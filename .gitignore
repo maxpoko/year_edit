@@ -1,1 +1,28 @@
-/2026_Edit.mp4
+# --- Personal media & exports (never commit your photos, clips, or songs) ---
+*.zip
+*.mp4
+*.mov
+*.m4v
+*.webm
+*.mp3
+*.wav
+*.m4a
+*.aac
+*.heic
+*.HEIC
+media/
+
+# --- Python ---
+__pycache__/
+*.py[cod]
+venv/
+.venv/
+env/
+*.egg-info/
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+desktop.ini
+.vscode/
+.idea/
