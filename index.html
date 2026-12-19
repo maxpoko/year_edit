@@ -1,0 +1,1584 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Editorial Recap Studio</title>
+<meta name="description" content="Make a 9:16 beat-synced editorial year-in-review video from a ZIP of photos — entirely in your browser." />
+<meta name="theme-color" content="#090A12" />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Cdefs%3E%3ClinearGradient id='g' x1='0' y1='0' x2='1' y2='1'%3E%3Cstop offset='0' stop-color='%23FF6B2B'/%3E%3Cstop offset='.65' stop-color='%23A855F7'/%3E%3Cstop offset='1' stop-color='%233B82F6'/%3E%3C/linearGradient%3E%3C/defs%3E%3Crect width='32' height='32' rx='9' fill='url(%23g)'/%3E%3C/svg%3E" />
+<script src="https://cdn.jsdelivr.net/npm/jszip@3.10.1/dist/jszip.min.js"
+        integrity="sha384-+mbV2IY1Zk/X1p/nWllGySJSUN8uMs+gUAN10Or95UBH0fpj6GfKgPmgC5EXieXG"
+        crossorigin="anonymous" defer></script>
+<style>
+  :root {
+    --glass-border: rgba(255, 255, 255, 0.22);
+    --glass-inner: rgba(255, 255, 255, 0.35);
+    --input-bg: rgba(10, 12, 22, 0.40);
+    --input-border: rgba(255, 255, 255, 0.14);
+    --text: rgba(255, 255, 255, 0.95);
+    --muted: rgba(255, 255, 255, 0.62);
+    --accent-glow: rgba(255, 94, 26, 0.45);
+    --mono: "SF Mono", ui-monospace, Consolas, Menlo, monospace;
+  }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+
+  html, body { height: 100%; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", system-ui, sans-serif;
+    color: var(--text);
+    min-height: 100vh;
+    height: 100vh;
+    height: 100dvh;
+    width: 100%;
+    overflow: hidden;
+    background: #090A12;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, label.switch, .seg, .section-title, .brand { user-select: none; -webkit-user-select: none; }
+
+  .mesh {
+    position: fixed; inset: 0; z-index: 0; overflow: hidden; pointer-events: none;
+    background: radial-gradient(circle at 15% 15%, rgba(66, 133, 244, 0.38), transparent 45%),
+                radial-gradient(circle at 85% 20%, rgba(168, 85, 247, 0.34), transparent 45%),
+                radial-gradient(circle at 50% 90%, rgba(255, 94, 26, 0.28), transparent 50%),
+                radial-gradient(circle at 80% 75%, rgba(16, 185, 129, 0.22), transparent 42%);
+    filter: blur(40px);
+    transform: scale(1.1);
+    animation: drift 16s ease-in-out infinite alternate;
+  }
+  @keyframes drift {
+    0%   { transform: scale(1.1) translate(0, 0); }
+    100% { transform: scale(1.18) translate(-18px, 14px); }
+  }
+  @media (prefers-reduced-motion: reduce) { .mesh { animation: none; } }
+
+  .app {
+    position: relative; z-index: 1;
+    height: 100%;
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    gap: 12px;
+    padding: 16px 20px;
+    grid-template-columns: minmax(0, 1fr);
+    max-width: 1500px;
+    margin: 0 auto;
+  }
+
+  .glass {
+    background: linear-gradient(145deg, rgba(255,255,255,0.13) 0%, rgba(255,255,255,0.05) 100%);
+    backdrop-filter: blur(28px) saturate(185%);
+    -webkit-backdrop-filter: blur(28px) saturate(185%);
+    border: 1px solid var(--glass-border);
+    box-shadow:
+      0 14px 36px rgba(0, 0, 0, 0.35),
+      inset 0 1px 0.5px var(--glass-inner),
+      inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+    border-radius: 20px;
+  }
+
+  /* ---------- Header ---------- */
+  .header {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 10px 18px;
+    border-radius: 18px;
+  }
+  .brand { display: flex; align-items: center; gap: 11px; min-width: 0; }
+  .logo-orb {
+    flex: none;
+    width: 30px; height: 30px; border-radius: 10px;
+    background: linear-gradient(135deg, #FF6B2B, #A855F7 65%, #3B82F6);
+    box-shadow: 0 4px 14px rgba(168, 85, 247, 0.45), inset 0 1px 1px rgba(255,255,255,0.6);
+  }
+  .brand h1 { font-size: 15px; font-weight: 600; letter-spacing: -0.01em; white-space: nowrap; }
+  .brand p  { font-size: 11px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .badges { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+
+  .pill-badge {
+    font-family: var(--mono);
+    font-size: 11.5px; font-weight: 600;
+    padding: 6px 13px; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.11);
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.3);
+    color: #A7F3D0;
+    white-space: nowrap;
+  }
+  .pill-badge.alt { color: #C7D2FE; }
+
+  /* ---------- Main 2-column grid ---------- */
+  .grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
+    gap: 14px;
+    min-height: 0;
+  }
+
+  .card {
+    padding: 15px 18px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 0;
+    min-width: 0;
+  }
+  .card.left { flex-direction: row; gap: 16px; justify-content: flex-start; }
+
+  .section-title {
+    font-size: 10px; font-weight: 700; letter-spacing: 0.09em;
+    text-transform: uppercase; color: rgba(255,255,255,0.52);
+  }
+
+  /* Preview column */
+  .preview-col {
+    flex: 0 1 44%;
+    min-width: 0;
+    display: flex; flex-direction: column; gap: 8px;
+    min-height: 0;
+  }
+  /* The canvas is sized in JS (ResizeObserver) to the largest exact 9:16 box that fits. */
+  .preview-frame {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: flex; align-items: center; justify-content: center;
+  }
+  .preview-frame canvas {
+    display: block;
+    width: 0; height: 0;
+    border-radius: 14px;
+    background: #fff;
+    box-shadow: 0 10px 30px rgba(0,0,0,0.45), 0 0 0 1px rgba(255,255,255,0.25);
+  }
+  .transport { display: flex; align-items: center; gap: 8px; }
+  .transport input[type="range"] { flex: 1; min-width: 0; }
+  .time { font-family: var(--mono); font-size: 10.5px; color: var(--muted); white-space: nowrap; }
+  .play-btn {
+    flex: none; width: 30px; height: 30px; border-radius: 50%;
+    border: 1px solid rgba(255,255,255,0.28); background: rgba(255,255,255,0.16);
+    color: #fff; font-size: 11px; cursor: pointer;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.3);
+    display: grid; place-items: center;
+  }
+  .play-btn:hover:not(:disabled) { background: rgba(255,255,255,0.26); }
+  .play-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+  input[type="range"] {
+    -webkit-appearance: none; appearance: none;
+    height: 4px; border-radius: 999px; background: rgba(255,255,255,0.18); outline: none; cursor: pointer;
+  }
+  input[type="range"]::-webkit-slider-thumb {
+    -webkit-appearance: none; appearance: none; width: 14px; height: 14px; border-radius: 50%;
+    background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.4);
+  }
+  input[type="range"]::-moz-range-thumb {
+    width: 14px; height: 14px; border: none; border-radius: 50%;
+    background: #fff; box-shadow: 0 1px 4px rgba(0,0,0,0.4);
+  }
+
+  /* Media column */
+  .media-col {
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex; flex-direction: column; justify-content: space-between; gap: 8px;
+    min-height: 0;
+  }
+
+  .dropzone {
+    flex: 1 1 auto;
+    min-height: 92px;
+    max-height: 190px;
+    border-radius: 14px;
+    border: 1.5px dashed rgba(255,255,255,0.3);
+    background: rgba(10, 12, 22, 0.28);
+    display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px;
+    text-align: center; padding: 10px;
+    cursor: pointer;
+    transition: border-color 0.15s, background 0.15s, transform 0.15s;
+  }
+  .dropzone:hover, .dropzone:focus-visible { border-color: rgba(255,255,255,0.55); background: rgba(255,255,255,0.08); outline: none; }
+  .dropzone.drag { border-color: #A7F3D0; background: rgba(52, 199, 89, 0.14); transform: scale(1.01); }
+  .dropzone .dz-icon { font-size: 22px; line-height: 1; }
+  .dropzone strong { font-size: 12.5px; font-weight: 600; }
+  .dropzone span { font-size: 11px; color: var(--muted); }
+  .library-line { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; color: var(--muted); min-height: 18px; }
+  .library-line b { color: var(--text); font-weight: 600; }
+  .link-btn { background: none; border: none; color: #FCA5A5; font-size: 11px; cursor: pointer; padding: 0; }
+  .link-btn:hover { text-decoration: underline; }
+
+  .field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+  .field label, .lbl { font-size: 11.5px; color: var(--muted); font-weight: 500; }
+  .file-row { display: flex; gap: 7px; min-width: 0; }
+  .file-name {
+    flex: 1; min-width: 0; height: 32px; padding: 0 11px; border-radius: 10px;
+    border: 1px solid var(--input-border); background: var(--input-bg);
+    font-size: 12px; line-height: 30px; color: var(--muted);
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .file-name.set { color: var(--text); }
+
+  input[type="text"], input[type="number"] {
+    width: 100%; height: 32px;
+    padding: 0 11px;
+    border-radius: 10px;
+    border: 1px solid var(--input-border);
+    background: var(--input-bg);
+    color: var(--text);
+    font-size: 12px;
+    font-family: inherit;
+    outline: none;
+    transition: border-color 0.15s, background 0.15s, box-shadow 0.15s;
+  }
+  input.mono { font-family: var(--mono); font-size: 12px; }
+  input:focus {
+    border-color: rgba(255, 255, 255, 0.45);
+    background: rgba(15, 18, 32, 0.55);
+    box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.08);
+  }
+  input.invalid { border-color: rgba(239, 68, 68, 0.8); box-shadow: 0 0 0 3px rgba(239, 68, 68, 0.18); }
+  input:disabled, button:disabled { cursor: not-allowed; }
+
+  .btn-glass {
+    height: 32px; padding: 0 13px;
+    border-radius: 10px;
+    border: 1px solid rgba(255, 255, 255, 0.22);
+    background: rgba(255, 255, 255, 0.12);
+    color: var(--text); font-size: 11.5px; font-weight: 600; font-family: inherit;
+    cursor: pointer; white-space: nowrap;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.28);
+    transition: all 0.15s ease;
+  }
+  .btn-glass:hover:not(:disabled) { background: rgba(255, 255, 255, 0.22); }
+  .btn-glass:active:not(:disabled) { transform: scale(0.97); }
+  .btn-glass:disabled { opacity: 0.45; }
+
+  .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .row-3 { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 9px; }
+  .inline-between { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+
+  .seg {
+    display: flex; padding: 3px; border-radius: 10px;
+    background: var(--input-bg); border: 1px solid var(--input-border);
+    height: 32px;
+  }
+  .seg button {
+    flex: 1; border: none; background: transparent; color: var(--muted);
+    font-size: 11.5px; font-weight: 600; font-family: inherit; border-radius: 7px; cursor: pointer;
+    transition: all 0.15s;
+  }
+  .seg button.active {
+    background: rgba(255, 255, 255, 0.20);
+    color: #fff;
+    box-shadow: 0 2px 8px rgba(0,0,0,0.25), inset 0 1px 0 rgba(255,255,255,0.35);
+  }
+
+  .divider { height: 1px; background: rgba(255,255,255,0.12); margin: 2px 0; flex: none; }
+  .dot-green  { color: #4ADE80; }
+  .dot-orange { color: #FB923C; }
+  .note { font-size: 10.5px; color: rgba(255,255,255,0.5); line-height: 1.45; }
+  .note a { color: rgba(255,255,255,0.75); }
+
+  /* ---------- Footer ---------- */
+  .footer {
+    padding: 12px 18px;
+    border-radius: 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 9px;
+  }
+  .status-line {
+    display: flex; justify-content: space-between; align-items: center; gap: 12px;
+    font-size: 11.5px; color: var(--muted);
+  }
+  #statusText { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  #statusText a { color: #A7F3D0; font-weight: 600; }
+  #statusText.err { color: #FCA5A5; }
+  .status-line .pct { font-family: var(--mono); color: var(--text); font-weight: 600; flex: none; }
+
+  .progress-track {
+    height: 6px; width: 100%; border-radius: 999px;
+    background: rgba(255, 255, 255, 0.10); overflow: hidden;
+  }
+  .progress-fill {
+    height: 100%; width: 0%; border-radius: 999px;
+    background: linear-gradient(90deg, #3B82F6, #A855F7, #FF5E1A);
+    box-shadow: 0 0 12px rgba(168, 85, 247, 0.6);
+    transition: width 0.15s ease;
+  }
+
+  .actions { display: flex; gap: 10px; }
+  .btn-primary {
+    flex: 1; height: 38px; border-radius: 12px; border: 1px solid rgba(255,255,255,0.32);
+    background: linear-gradient(135deg, rgba(255, 94, 26, 0.92), rgba(236, 72, 153, 0.88));
+    color: #fff; font-size: 13px; font-weight: 600; font-family: inherit; cursor: pointer;
+    box-shadow: 0 6px 20px var(--accent-glow), inset 0 1px 0 rgba(255,255,255,0.45);
+    transition: all 0.15s ease;
+  }
+  .btn-primary:hover:not(:disabled) { filter: brightness(1.08); transform: translateY(-1px); }
+  .btn-primary:disabled { opacity: 0.55; }
+
+  .btn-cancel {
+    width: 105px; height: 38px; border-radius: 12px;
+    border: 1px solid rgba(255,255,255,0.2);
+    background: rgba(255,255,255,0.08); color: var(--text);
+    font-size: 12.5px; font-weight: 600; font-family: inherit; cursor: pointer;
+    transition: all 0.15s;
+  }
+  .btn-cancel:hover:not(:disabled) { background: rgba(239, 68, 68, 0.28); border-color: rgba(239,68,68,0.5); }
+  .btn-cancel:disabled { opacity: 0.35; }
+
+  .visually-hidden { position: absolute !important; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+  /* ---------- Small / short screens: stack and scroll instead of squashing ---------- */
+  @media (max-width: 980px), (max-height: 600px) {
+    body { overflow: auto; height: auto; }
+    .app { height: auto; min-height: 100vh; }
+    .grid { grid-template-columns: 1fr; }
+    .card.left { flex-direction: column; }
+    .preview-col { flex: none; align-items: center; }
+    .media-col { flex: none; }
+    .preview-frame { height: min(70vh, 640px); width: 100%; flex: none; }
+    .transport { width: min(100%, 420px); }
+    .dropzone { min-height: 110px; }
+  }
+  @media (max-width: 520px) {
+    .app { padding: 10px; }
+    .header { flex-wrap: wrap; }
+    .brand h1 { white-space: normal; }
+    .row-3 { grid-template-columns: 1fr 1fr; }
+    .badges .alt { display: none; }
+    .brand p { display: none; }
+  }
+</style>
+</head>
+<body>
+  <div class="mesh" aria-hidden="true"></div>
+  <div class="app">
+
+    <header class="glass header">
+      <div class="brand">
+        <div class="logo-orb" aria-hidden="true"></div>
+        <div>
+          <h1>Editorial Recap Studio</h1>
+          <p>9:16 beat-synced photo collage · runs entirely in your browser</p>
+        </div>
+      </div>
+      <div class="badges">
+        <div class="pill-badge alt" id="formatBadge" title="Export format chosen from what this browser's MediaRecorder supports">● —</div>
+        <div class="pill-badge" id="estBadge">⏱ ~18.3s • 41.5 beats</div>
+      </div>
+    </header>
+
+    <main class="grid" id="controls">
+
+      <!-- Left card: live preview + media & audio -->
+      <section class="glass card left" aria-label="Preview, media and audio">
+        <div class="preview-col">
+          <div class="preview-frame">
+            <canvas id="stage" width="1080" height="1920" aria-label="Live 9:16 preview"></canvas>
+          </div>
+          <div class="transport">
+            <button class="play-btn" id="playBtn" title="Play preview (Space)" aria-label="Play preview">▶</button>
+            <input type="range" id="scrub" min="0" max="1000" value="0" step="1" aria-label="Preview position" />
+            <span class="time" id="timeLabel">0:00.0</span>
+          </div>
+        </div>
+
+        <div class="media-col">
+          <div class="section-title">Media &amp; Audio</div>
+
+          <div class="dropzone" id="dropzone" tabindex="0" role="button" aria-label="Add a ZIP of photos or select images">
+            <div class="dz-icon" aria-hidden="true">🗂️</div>
+            <strong>Drop a .zip of photos here</strong>
+            <span>or click to choose a ZIP / individual images</span>
+          </div>
+          <input type="file" id="mediaInput" class="visually-hidden" multiple
+                 accept=".zip,application/zip,application/x-zip-compressed,image/*,.heic,.heif" />
+
+          <div class="library-line">
+            <span id="libraryText">No photos loaded yet.</span>
+            <button class="link-btn" id="clearBtn" hidden>Clear</button>
+          </div>
+
+          <div class="field">
+            <span class="lbl">Audio Track (.mp3 / .wav / .m4a)</span>
+            <div class="file-row">
+              <div class="file-name" id="audioName">Optional music track…</div>
+              <button class="btn-glass" id="audioBtn">Browse</button>
+            </div>
+            <input type="file" id="audioInput" class="visually-hidden" accept="audio/*,.mp3,.wav,.m4a,.aac,.ogg,.flac" />
+          </div>
+
+          <div class="inline-between">
+            <label class="lbl" for="audioStart">Song Start Time (MM:SS or sec)</label>
+            <input type="text" id="audioStart" class="mono" value="0:00" style="width:96px; text-align:center;" />
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="field">
+            <span class="lbl">Custom Monospace Font (optional)</span>
+            <div class="file-row">
+              <div class="file-name" id="fontName">Default: Consolas / Menlo</div>
+              <button class="btn-glass" id="fontBtn">Browse</button>
+            </div>
+            <input type="file" id="fontInput" class="visually-hidden" accept=".ttf,.otf,.woff,.woff2,font/*" />
+          </div>
+
+          <p class="note">
+            Nothing is uploaded — photos are decoded and downscaled locally. Browsers can't
+            decode most <b>.HEIC</b> files or mix in <b>video clips</b>; for those (and H.264 .mp4 on every
+            browser) use the <a href="https://github.com/maxpoko/year_edit#desktop-app-recap_studiopy" target="_blank" rel="noopener">desktop app</a>.
+          </p>
+        </div>
+      </section>
+
+      <!-- Right card: pacing & typography (mirrors the desktop app) -->
+      <section class="glass card" aria-label="Beat sync and typography">
+        <div class="section-title">Beat Sync &amp; Pacing</div>
+
+        <div class="row-2">
+          <div class="field">
+            <label for="bpm">Song BPM</label>
+            <input type="number" id="bpm" class="mono" value="136" min="40" max="240" step="any" />
+          </div>
+          <div class="field">
+            <label for="seed">Shuffle Seed</label>
+            <input type="number" id="seed" class="mono" value="42" step="1" />
+          </div>
+        </div>
+
+        <div class="row-2">
+          <div class="field">
+            <span class="lbl">Cycles (2–3 = ideal for ~230)</span>
+            <div class="seg" id="cyclesSeg" role="group" aria-label="Cycles">
+              <button data-val="1">1</button>
+              <button data-val="2" class="active">2</button>
+              <button data-val="3">3</button>
+              <button data-val="4">4</button>
+            </div>
+          </div>
+          <div class="field">
+            <span class="lbl">Frame Rate (FPS)</span>
+            <div class="seg" id="fpsSeg" role="group" aria-label="Frame rate">
+              <button data-val="30" class="active">30</button>
+              <button data-val="60">60</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="divider"></div>
+        <div class="section-title">Typography &amp; Overlays</div>
+
+        <div class="row-2">
+          <div class="field">
+            <label for="introText">Intro Flash Words</label>
+            <input type="text" id="introText" class="mono" value="this year was" maxlength="80" />
+          </div>
+          <div class="field">
+            <label for="centerText">Center Grid Title</label>
+            <input type="text" id="centerText" class="mono" value="this year was SO fun" maxlength="80" />
+          </div>
+        </div>
+
+        <div class="row-2">
+          <div class="field">
+            <label for="outroText">Outro Main Line</label>
+            <input type="text" id="outroText" class="mono" value="wishing u an even more fun 27" maxlength="80" />
+          </div>
+          <div class="field">
+            <label for="signature">Outro Signature</label>
+            <input type="text" id="signature" class="mono" value="with love - your name" maxlength="80" />
+          </div>
+        </div>
+
+        <div class="row-3">
+          <div class="field">
+            <label for="flash1"><span class="dot-green">●</span> Green Flash</label>
+            <input type="text" id="flash1" class="mono" value="SO" maxlength="40" />
+          </div>
+          <div class="field">
+            <label for="flash2"><span class="dot-orange">●</span> Orange Flash</label>
+            <input type="text" id="flash2" class="mono" value="was" maxlength="40" />
+          </div>
+          <div class="field">
+            <label for="yearFooter">Year Tag</label>
+            <input type="text" id="yearFooter" class="mono" value="2026" maxlength="40" />
+          </div>
+        </div>
+
+        <div class="row-2">
+          <div class="field">
+            <label for="headerLeft">Card Header Left</label>
+            <input type="text" id="headerLeft" class="mono" value="how things have changed" maxlength="80" />
+          </div>
+          <div class="field">
+            <label for="headerRight">Card Header Right</label>
+            <input type="text" id="headerRight" class="mono" value="but not really" maxlength="80" />
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="glass footer">
+      <div class="status-line">
+        <span id="statusText" role="status" aria-live="polite">Ready — drop in your ZIP, pick a start time, and export.</span>
+        <span class="pct" id="pctText">0%</span>
+      </div>
+      <div class="progress-track">
+        <div class="progress-fill" id="progressFill"></div>
+      </div>
+      <div class="actions">
+        <button class="btn-primary" id="exportBtn">Export 9:16 Video</button>
+        <button class="btn-cancel" id="cancelBtn" disabled>Cancel</button>
+      </div>
+    </footer>
+  </div>
+
+<script>
+'use strict';
+(() => {
+  // ===========================================================================
+  // CONSTANTS (kept in step with recap_studio.py)
+  // ===========================================================================
+  const W = 1080, H = 1920;
+  const IMPORT_MAX_DIM = 1080;     // stored JPEG long side (memory-safe for 200+ photos)
+  const DECODE_SHORT_SIDE = 600;   // decoded bitmaps only need to cover a 560px scrapbook slot
+  const THUMB_DIM = 200;           // always-resident fallback while full bitmaps decode
+  const DECODE_CACHE_MAX = 60;     // max full-size bitmaps kept in memory at once
+  const PREFETCH_EVENTS = 3;       // timeline events decoded ahead of the playhead
+  const IMPORT_CONCURRENCY = 3;
+
+  const IMAGE_EXT = /\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)$/i;
+  const VIDEO_EXT = /\.(mp4|mov|m4v|avi|webm)$/i;
+  const MIME_BY_EXT = {
+    jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', webp: 'image/webp', gif: 'image/gif',
+    bmp: 'image/bmp', avif: 'image/avif', heic: 'image/heic', heif: 'image/heif',
+  };
+
+  const PALETTE = ['#3B82F6', '#8B5CF6', '#FF4D00', '#38D200', '#1F2937', '#06B6D4'];
+  const OUTER_CELLS = [0, 8, 2, 5, 6, 1, 7, 3];
+  const COLLAPSE_ORDER = [0, 2, 1, 8, 5, 7, 3, 6, 4];
+  const MONTH_LABELS = ['jan - feb', 'mar - apr', 'may - jun', 'jul - aug', 'sep - oct', 'nov - dec'];
+  const SCRAPBOOK_SLOTS = [
+    [460, 560, 560, 380], [110, 860, 420, 440],
+    [480, 1020, 480, 340], [360, 740, 420, 480],
+    [60, 1400, 440, 340], [540, 420, 460, 360],
+    [300, 620, 520, 560], [180, 1220, 460, 400],
+  ];
+  const CYCLE_LEN = 15, INTRO_END = 3;
+  const FONT_STACK = '"RecapCustom", Consolas, "SF Mono", Menlo, "DejaVu Sans Mono", "Liberation Mono", "Courier New", monospace';
+
+  const GRID_RECTS = (() => {
+    const mx = 28, my = 120, gx = 24, gy = 60;
+    const cw = Math.floor((W - 2 * mx - 2 * gx) / 3);
+    const ch = Math.floor((H - 2 * my - 2 * gy) / 3);
+    const out = [];
+    for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) out.push([mx + c * (cw + gx), my + r * (ch + gy), cw, ch]);
+    return out;
+  })();
+
+  // ===========================================================================
+  // DOM
+  // ===========================================================================
+  const $ = (id) => document.getElementById(id);
+  const canvas = $('stage');
+  const ctx = canvas.getContext('2d', { alpha: false });
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = 'high';
+
+  const ui = {
+    status: $('statusText'), pct: $('pctText'), fill: $('progressFill'),
+    exportBtn: $('exportBtn'), cancelBtn: $('cancelBtn'),
+    playBtn: $('playBtn'), scrub: $('scrub'), time: $('timeLabel'),
+    est: $('estBadge'), fmt: $('formatBadge'),
+    library: $('libraryText'), clear: $('clearBtn'), drop: $('dropzone'),
+  };
+
+  const state = {
+    cycles: 2, fps: 30,
+    items: [],            // { blob, thumb: ImageBitmap, w, h, name }
+    skipped: 0, skippedVideos: 0, skippedHeic: 0,
+    audioBuffer: null, audioName: '',
+    fontLoaded: false,
+    timeline: null,       // { events, beatSec, duration, cyclesEnd, collapseEnd, totalBeats }
+    busy: null,           // null | 'import' | 'export'
+    playing: false,
+    cancelRequested: false,
+  };
+
+  // ===========================================================================
+  // HELPERS
+  // ===========================================================================
+  function setStatus(msg, { error = false, html = false } = {}) {
+    ui.status.classList.toggle('err', error);
+    if (html) ui.status.innerHTML = msg; else ui.status.textContent = msg;
+    ui.status.title = ui.status.textContent;
+  }
+  function setProgress(pct) {
+    const p = Math.max(0, Math.min(100, pct || 0));
+    ui.fill.style.width = p + '%';
+    ui.pct.textContent = Math.round(p) + '%';
+  }
+  function fmtTime(sec) {
+    sec = Math.max(0, sec);
+    const m = Math.floor(sec / 60);
+    const s = sec - m * 60;
+    return `${m}:${s < 10 ? '0' : ''}${s.toFixed(1)}`;
+  }
+  const nextFrame = () => new Promise((r) => requestAnimationFrame(() => r()));
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+  /** "1:23.5", "83.5", "0:01:23" -> seconds. Throws on bad input (mirrors parse_time_to_seconds). */
+  function parseTimeToSeconds(val) {
+    const s = String(val ?? '').trim();
+    if (!s) return 0;
+    const parts = s.split(':');
+    const num = (x, int) => {
+      if (!/^\s*\d+(\.\d+)?\s*$/.test(x) || (int && x.includes('.'))) throw new Error();
+      return parseFloat(x);
+    };
+    try {
+      if (parts.length === 1) return num(parts[0]);
+      if (parts.length === 2) return num(parts[0], true) * 60 + num(parts[1]);
+      if (parts.length === 3) return num(parts[0], true) * 3600 + num(parts[1], true) * 60 + num(parts[2]);
+    } catch (_) { /* fall through */ }
+    throw new Error(`Invalid song start time "${val}". Use MM:SS (e.g. 0:45) or seconds (e.g. 45).`);
+  }
+
+  // Deterministic PRNG so the same seed always gives the same order.
+  function mulberry32(seed) {
+    let a = seed >>> 0;
+    return () => {
+      a = (a + 0x6D2B79F5) >>> 0;
+      let t = a;
+      t = Math.imul(t ^ (t >>> 15), t | 1);
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /** Fair shuffle deck: deals every item once before reshuffling. */
+  class MediaDeck {
+    constructor(count, seed) {
+      this.count = count;
+      this.rng = mulberry32(seed);
+      this.deck = [];
+    }
+    next() {
+      if (this.count <= 0) return -1;
+      if (!this.deck.length) {
+        this.deck = Array.from({ length: this.count }, (_, i) => i);
+        for (let i = this.deck.length - 1; i > 0; i--) {
+          const j = Math.floor(this.rng() * (i + 1));
+          [this.deck[i], this.deck[j]] = [this.deck[j], this.deck[i]];
+        }
+      }
+      return this.deck.pop();
+    }
+  }
+
+  // ===========================================================================
+  // SETTINGS
+  // ===========================================================================
+  function readSettings() {
+    let bpm = parseFloat($('bpm').value);
+    if (!isFinite(bpm)) bpm = 136;
+    bpm = Math.max(40, Math.min(240, bpm));
+    let seed = parseInt($('seed').value, 10);
+    if (!isFinite(seed)) seed = 42;
+    let audioStart = 0, audioStartError = null;
+    try { audioStart = parseTimeToSeconds($('audioStart').value); } catch (e) { audioStartError = e.message; }
+    $('audioStart').classList.toggle('invalid', !!audioStartError);
+    const txt = (id) => $(id).value.replace(/[\r\n]+/g, ' ');
+    return {
+      bpm, seed, cycles: state.cycles, fps: state.fps, audioStart, audioStartError,
+      introText: txt('introText'), centerText: txt('centerText'), outroText: txt('outroText'),
+      signature: txt('signature'), flash1: txt('flash1'), flash2: txt('flash2'),
+      yearFooter: txt('yearFooter'), headerLeft: txt('headerLeft'), headerRight: txt('headerRight'),
+    };
+  }
+
+  // ===========================================================================
+  // TIMELINE — precomputed beat events (which photo sits in which slot, when)
+  // ===========================================================================
+  function buildTimeline(cfg) {
+    const beatSec = 60 / cfg.bpm;
+    const cyclesEnd = INTRO_END + cfg.cycles * CYCLE_LEN;
+    const collapseEnd = cyclesEnd + 4;
+    const totalBeats = collapseEnd + 4.5;
+    const deck = new MediaDeck(state.items.length, cfg.seed);
+    const draw9 = () => Array.from({ length: 9 }, () => deck.next());
+    const draw8 = () => Array.from({ length: SCRAPBOOK_SLOTS.length }, () => deck.next());
+
+    let cells = draw9(), scraps = draw8();
+    const events = [];
+    const lastQ = Math.ceil(totalBeats * 4);
+    for (let q = 0; q <= lastQ; q++) {
+      const beat = q / 4;
+      const onHalf = q % 2 === 0;
+      const inCollapse = beat >= cyclesEnd && beat < collapseEnd;
+      if (!onHalf && !inCollapse) continue;
+      if (onHalf) { cells = draw9(); scraps = draw8(); }   // swap everything on every half-beat
+      if (inCollapse) cells = draw9();                        // rapid quarter-beat swaps during collapse
+      events.push({ beat, cells, scraps });
+    }
+    return { events, beatSec, cyclesEnd, collapseEnd, totalBeats, duration: totalBeats * beatSec };
+  }
+
+  function eventIndexAt(tl, b) {
+    const ev = tl.events;
+    let lo = 0, hi = ev.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (ev[mid].beat <= b + 1e-9) lo = mid; else hi = mid - 1;
+    }
+    return lo;
+  }
+
+  // ===========================================================================
+  // IMAGE MEMORY — compressed blobs + small thumbs resident, full bitmaps LRU
+  // ===========================================================================
+  const decoded = new Map();   // idx -> ImageBitmap (Map order = LRU order)
+  const pending = new Map();   // idx -> Promise
+  let protectedSet = new Set();
+  let redrawQueued = false;
+
+  function requestDecode(idx) {
+    if (idx < 0 || idx >= state.items.length || decoded.has(idx) || pending.has(idx)) return;
+    const item = state.items[idx];
+    const gen = libraryGeneration;
+    const scale = Math.min(1, DECODE_SHORT_SIDE / Math.min(item.w, item.h));
+    const opts = { resizeWidth: Math.max(1, Math.round(item.w * scale)), resizeHeight: Math.max(1, Math.round(item.h * scale)), resizeQuality: 'high' };
+    const p = createImageBitmap(item.blob, opts)
+      .catch(() => createImageBitmap(item.blob))
+      .then((bmp) => {
+        pending.delete(idx);
+        if (gen !== libraryGeneration) { bmp.close?.(); return; }
+        decoded.set(idx, bmp);
+        evictDecoded();
+        if (!state.playing && state.busy !== 'export') queueStillRedraw();
+      })
+      .catch(() => { pending.delete(idx); });
+    pending.set(idx, p);
+  }
+
+  function evictDecoded() {
+    if (decoded.size <= DECODE_CACHE_MAX) return;
+    for (const [idx, bmp] of decoded) {
+      if (decoded.size <= DECODE_CACHE_MAX) break;
+      if (protectedSet.has(idx)) continue;
+      decoded.delete(idx);
+      bmp.close?.();
+    }
+  }
+
+  function getImage(idx) {
+    if (idx < 0 || idx >= state.items.length) return null;
+    const bmp = decoded.get(idx);
+    if (bmp) {
+      decoded.delete(idx); decoded.set(idx, bmp); // bump LRU
+      return bmp;
+    }
+    requestDecode(idx);
+    return state.items[idx].thumb; // blurry-but-instant fallback
+  }
+
+  let lastPrefetchEvent = -1;
+  function prefetchFrom(tl, evIdx, force = false) {
+    if (!state.items.length || (!force && evIdx === lastPrefetchEvent)) return;
+    lastPrefetchEvent = evIdx;
+    const want = new Set();
+    for (let i = evIdx; i < Math.min(tl.events.length, evIdx + 1 + PREFETCH_EVENTS); i++) {
+      for (const v of tl.events[i].cells) want.add(v);
+      for (const v of tl.events[i].scraps) want.add(v);
+    }
+    want.delete(-1);
+    protectedSet = want;
+    want.forEach(requestDecode);
+  }
+
+  async function waitForPrefetch(tl, evIdx) {
+    prefetchFrom(tl, evIdx, true);
+    await Promise.all([...pending.values()]);
+  }
+
+  function clearDecoded() {
+    decoded.forEach((b) => b.close?.());
+    decoded.clear();
+    pending.clear();
+    protectedSet = new Set();
+    lastPrefetchEvent = -1;
+  }
+
+  // ===========================================================================
+  // DRAWING
+  // ===========================================================================
+  function setFont(px) { ctx.font = `${px}px ${FONT_STACK}`; }
+
+  function colorizeWords(text) {
+    const words = text.trim().split(/\s+/).filter(Boolean);
+    return words.length ? words.map((w, i) => [w, PALETTE[i % PALETTE.length]]) : [['', PALETTE[0]]];
+  }
+
+  function drawCenteredWord(text, cx, cy, px, color) {
+    if (!text) return;
+    setFont(px);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    ctx.fillStyle = color;
+    const m = ctx.measureText(text);
+    const left = m.actualBoundingBoxLeft || 0, right = m.actualBoundingBoxRight || m.width;
+    const asc = m.actualBoundingBoxAscent || px * 0.75, desc = m.actualBoundingBoxDescent || 0;
+    const w = left + right, h = asc + desc;
+    ctx.fillText(text, cx - w / 2 + left, cy - h / 2 + asc);
+  }
+
+  function drawMulticolorSentence(words, cx, cy, px) {
+    setFont(px);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'alphabetic';
+    const space = ctx.measureText(' ').width;
+    const widths = words.map(([w]) => ctx.measureText(w).width);
+    const total = widths.reduce((a, b) => a + b, 0) + space * Math.max(0, words.length - 1);
+    const m = ctx.measureText('Ag');
+    const asc = m.actualBoundingBoxAscent || px * 0.75, desc = m.actualBoundingBoxDescent || px * 0.2;
+    let x = cx - total / 2;
+    const y = cy - (asc + desc) / 2 + asc;
+    words.forEach(([word, color], i) => {
+      ctx.fillStyle = color;
+      ctx.fillText(word, x, y);
+      x += widths[i] + space;
+    });
+  }
+
+  function drawCover(img, x, y, w, h) {
+    if (!img) {
+      ctx.fillStyle = '#E5E7EB';
+      ctx.fillRect(x, y, w, h);
+      return;
+    }
+    const iw = img.width, ih = img.height;
+    const s = Math.max(w / iw, h / ih);
+    const sw = w / s, sh = h / s;
+    ctx.drawImage(img, (iw - sw) / 2, (ih - sh) / 2, sw, sh, x, y, w, h);
+  }
+
+  function drawEditorialCard(rect, img, monthLabel, cfg) {
+    const [x, y, w, h] = rect;
+    setFont(12);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#333333';
+    ctx.fillText(cfg.headerLeft, x, y);
+    ctx.fillText(cfg.headerRight, x + w - ctx.measureText(cfg.headerRight).width, y);
+    const photoY = y + 36, photoH = h - 72;
+    drawCover(img, x, photoY, w, photoH);
+    if (monthLabel) drawCenteredWord(monthLabel, x + w / 2, photoY + photoH / 2, 22, '#FFFFFF');
+    setFont(12);
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'top';
+    ctx.fillStyle = '#777777';
+    ctx.fillText(cfg.yearFooter, x, y + h - 22);
+  }
+
+  function fill(color) { ctx.fillStyle = color; ctx.fillRect(0, 0, W, H); }
+
+  /** Draw one frame of the recap at time t (seconds). Mirrors the Python render loop. */
+  function renderFrame(t, cfg, tl, words) {
+    const b = t / tl.beatSec;
+    const evIdx = eventIndexAt(tl, b);
+    const ev = tl.events[evIdx];
+    prefetchFrom(tl, evIdx);
+    const cell = (i) => getImage(ev.cells[i]);
+
+    fill('#FFFFFF');
+
+    if (b < INTRO_END) {
+      const idx = Math.min(Math.floor((b / INTRO_END) * words.intro.length), words.intro.length - 1);
+      const [word, color] = words.intro[idx];
+      drawCenteredWord(word, W / 2, H / 2, 180, color);
+
+    } else if (b < tl.cyclesEnd) {
+      const cb = (b - INTRO_END) % CYCLE_LEN;
+
+      if (cb < 8) {
+        const step = Math.floor(cb * 2);
+        const active = Math.min(step + 2, OUTER_CELLS.length);
+        if (cb < 6) {
+          drawMulticolorSentence(words.center, W / 2, H / 2, 34);
+        } else {
+          drawEditorialCard(GRID_RECTS[4], cell(4), '', cfg);
+        }
+        for (let i = 0; i < active; i++) {
+          const c = OUTER_CELLS[i];
+          const month = (i === active - 1 && cb < 4.5) ? MONTH_LABELS[c % MONTH_LABELS.length] : '';
+          drawEditorialCard(GRID_RECTS[c], cell(c), month, cfg);
+        }
+
+      } else if (cb < 9) {
+        fill('#38D200');
+        drawCenteredWord(cfg.flash1, W / 2, H / 2, 180, '#FFFFFF');
+
+      } else if (cb < 13.5) {
+        for (let c = 0; c < 9; c++) drawEditorialCard(GRID_RECTS[c], cell(c), '', cfg);
+        const overlays = Math.min(Math.floor((cb - 9) * 2) + 1, SCRAPBOOK_SLOTS.length);
+        for (let k = 0; k < overlays; k++) {
+          const [ox, oy, ow, oh] = SCRAPBOOK_SLOTS[k];
+          drawCover(getImage(ev.scraps[k]), ox, oy, ow, oh);
+        }
+
+      } else {
+        fill('#FF4D00');
+        drawCenteredWord(cfg.flash2, W / 2, H / 2, 180, '#FFFFFF');
+      }
+
+    } else if (b < tl.collapseEnd) {
+      const removed = Math.floor((b - tl.cyclesEnd) * 2.5);
+      for (const c of COLLAPSE_ORDER.slice(removed)) drawEditorialCard(GRID_RECTS[c], cell(c), '', cfg);
+
+    } else if (b < tl.collapseEnd + 2) {
+      drawMulticolorSentence(words.center, W / 2, H / 2, 34);
+    } else {
+      drawMulticolorSentence(words.outro, W / 2, H / 2 - 40, 34);
+      drawCenteredWord(cfg.signature, W / 2, H / 2 + 110, 30, '#FF4D00');
+    }
+  }
+
+  // ===========================================================================
+  // PREVIEW (still frames + realtime playback)
+  // ===========================================================================
+  let cfgCache = null, wordsCache = null;
+
+  function refreshModel() {
+    cfgCache = readSettings();
+    wordsCache = {
+      intro: colorizeWords(cfgCache.introText),
+      center: colorizeWords(cfgCache.centerText),
+      outro: colorizeWords(cfgCache.outroText),
+    };
+    // Only rebuild the shuffle timeline when something that affects it changed,
+    // so typing in the text fields updates the preview live without restarting it.
+    const key = [cfgCache.bpm, cfgCache.seed, cfgCache.cycles, state.items.length, libraryGeneration].join('|');
+    if (!state.timeline || key !== timelineKey) {
+      const tl = buildTimeline(cfgCache);
+      const fraction = state.timeline ? scrubTime / state.timeline.duration : 0;
+      if (state.playing) stopPlayback();
+      state.timeline = tl;
+      timelineKey = key;
+      lastPrefetchEvent = -1;
+      ui.est.textContent = `⏱ ~${tl.duration.toFixed(1)}s • ${tl.totalBeats} beats`;
+      if (state.busy !== 'export') setScrubTime(Math.min(1, Math.max(0, fraction)) * tl.duration);
+    } else {
+      queueStillRedraw();
+    }
+  }
+  let timelineKey = '';
+
+  let scrubTime = 0;
+  function setScrubTime(t) {
+    const tl = state.timeline;
+    scrubTime = Math.max(0, Math.min(t, tl.duration));
+    ui.scrub.value = String(Math.round((scrubTime / tl.duration) * 1000));
+    ui.time.textContent = fmtTime(scrubTime);
+    queueStillRedraw();
+  }
+
+  function queueStillRedraw() {
+    if (redrawQueued) return;
+    redrawQueued = true;
+    requestAnimationFrame(() => {
+      redrawQueued = false;
+      if (state.playing || state.busy === 'export') return;
+      renderFrame(Math.min(scrubTime, state.timeline.duration - 1e-6), cfgCache, state.timeline, wordsCache);
+    });
+  }
+
+  // Audio
+  let audioCtx = null;
+  function getAudioCtx() {
+    if (!audioCtx) {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) throw new Error('This browser has no Web Audio support.');
+      audioCtx = new AC();
+    }
+    return audioCtx;
+  }
+
+  /** Starts the song (if any) and returns a clock function giving seconds since t=0 of the recap. */
+  async function startClock(fromT, cfg, destinations) {
+    let source = null;
+    if (state.audioBuffer) {
+      const ac = getAudioCtx();
+      if (ac.state === 'suspended') await ac.resume();
+      source = ac.createBufferSource();
+      source.buffer = state.audioBuffer;
+      destinations.forEach((d) => source.connect(d));
+      const offset = cfg.audioStart + fromT;
+      const when = ac.currentTime + 0.08;
+      if (offset < state.audioBuffer.duration) {
+        source.start(when, offset, Math.max(0, state.timeline.duration - fromT));
+      }
+      return { now: () => fromT + (ac.currentTime - when), stop: () => { try { source.stop(); } catch (_) {} source.disconnect(); } };
+    }
+    const t0 = performance.now();
+    return { now: () => fromT + (performance.now() - t0) / 1000, stop: () => {} };
+  }
+
+  let playClock = null;
+  async function togglePlay() {
+    if (state.busy) return;
+    if (state.playing) { stopPlayback(); return; }
+    if (cfgCache.audioStartError) { setStatus(cfgCache.audioStartError, { error: true }); return; }
+    const tl = state.timeline;
+    const from = scrubTime >= tl.duration - 0.05 ? 0 : scrubTime;
+    state.playing = true;
+    ui.playBtn.textContent = '❚❚';
+    ui.playBtn.setAttribute('aria-label', 'Pause preview');
+    try {
+      await waitForPrefetch(tl, eventIndexAt(tl, from / tl.beatSec));
+      playClock = await startClock(from, cfgCache, [getAudioCtxIfAudio()?.destination].filter(Boolean));
+    } catch (e) {
+      stopPlayback();
+      setStatus('Preview failed: ' + e.message, { error: true });
+      return;
+    }
+    const loop = () => {
+      if (!state.playing) return;
+      const t = playClock.now();
+      if (t >= tl.duration || tl !== state.timeline) {
+        stopPlayback();
+        if (tl === state.timeline) setScrubTime(tl.duration);
+        return;
+      }
+      renderFrame(Math.max(0, t), cfgCache, tl, wordsCache); // cfg/words read live: text edits show instantly
+      scrubTime = Math.max(0, t);
+      ui.scrub.value = String(Math.round((scrubTime / tl.duration) * 1000));
+      ui.time.textContent = fmtTime(scrubTime);
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
+  function getAudioCtxIfAudio() { return state.audioBuffer ? getAudioCtx() : null; }
+
+  function stopPlayback() {
+    state.playing = false;
+    if (playClock) { playClock.stop(); playClock = null; }
+    ui.playBtn.textContent = '▶';
+    ui.playBtn.setAttribute('aria-label', 'Play preview');
+    queueStillRedraw();
+  }
+
+  // ===========================================================================
+  // IMPORT (ZIP via JSZip, or individual images)
+  // ===========================================================================
+  let libraryGeneration = 0;
+
+  function makeCanvas(w, h) {
+    if (typeof OffscreenCanvas !== 'undefined') return new OffscreenCanvas(w, h);
+    const c = document.createElement('canvas');
+    c.width = w; c.height = h;
+    return c;
+  }
+  function canvasToJpeg(c, quality) {
+    if (c.convertToBlob) return c.convertToBlob({ type: 'image/jpeg', quality });
+    return new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error('toBlob failed'))), 'image/jpeg', quality));
+  }
+
+  /** Decode any browser-supported image (EXIF orientation respected). */
+  async function decodeAny(blob) {
+    try {
+      const bmp = await createImageBitmap(blob, { imageOrientation: 'from-image' });
+      return { src: bmp, w: bmp.width, h: bmp.height, done: () => bmp.close?.() };
+    } catch (_) { /* fall back to <img>, which some browsers (e.g. Safari + HEIC) handle better */ }
+    const url = URL.createObjectURL(blob);
+    try {
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = url;
+      await img.decode();
+      if (!img.naturalWidth) throw new Error('empty image');
+      return { src: img, w: img.naturalWidth, h: img.naturalHeight, done: () => URL.revokeObjectURL(url) };
+    } catch (e) {
+      URL.revokeObjectURL(url);
+      throw e;
+    }
+  }
+
+  /** Full-res photo -> { blob (JPEG ≤1080px), thumb (ImageBitmap ≤200px) }. Frees the big decode right away. */
+  async function processImage(blob, name) {
+    const d = await decodeAny(blob);
+    try {
+      const s = Math.min(1, IMPORT_MAX_DIM / Math.max(d.w, d.h));
+      const w = Math.max(1, Math.round(d.w * s)), h = Math.max(1, Math.round(d.h * s));
+      const c = makeCanvas(w, h);
+      const cx = c.getContext('2d');
+      cx.fillStyle = '#FFFFFF'; // flatten transparency like the desktop app
+      cx.fillRect(0, 0, w, h);
+      cx.imageSmoothingQuality = 'high';
+      cx.drawImage(d.src, 0, 0, w, h);
+      const jpeg = await canvasToJpeg(c, 0.9);
+
+      const ts = Math.min(1, THUMB_DIM / Math.max(w, h));
+      const tc = makeCanvas(Math.max(1, Math.round(w * ts)), Math.max(1, Math.round(h * ts)));
+      tc.getContext('2d').drawImage(c, 0, 0, tc.width, tc.height);
+      const thumb = await createImageBitmap(tc);
+      c.width = c.height = 1; // release backing store promptly
+      return { blob: jpeg, thumb, w, h, name };
+    } finally {
+      d.done();
+    }
+  }
+
+  async function runPool(tasks, limit, onDone) {
+    let next = 0, finished = 0;
+    const worker = async () => {
+      while (next < tasks.length) {
+        if (state.cancelRequested) return;
+        const i = next++;
+        await tasks[i]();
+        finished++;
+        onDone(finished, tasks.length);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(limit, tasks.length) }, worker));
+  }
+
+  async function importFiles(fileList) {
+    if (state.busy) return;
+    const files = Array.from(fileList || []);
+    if (!files.length) return;
+
+    // Route by type: audio and fonts dropped on the page are handled too.
+    const audio = files.find((f) => /^audio\//.test(f.type) || /\.(mp3|wav|m4a|aac|ogg|flac)$/i.test(f.name));
+    const font = files.find((f) => /\.(ttf|otf|woff2?)$/i.test(f.name));
+    const zips = files.filter((f) => /\.zip$/i.test(f.name) || /zip/.test(f.type));
+    const images = files.filter((f) => !zips.includes(f) && (IMAGE_EXT.test(f.name) || /^image\//.test(f.type)));
+    const videos = files.filter((f) => VIDEO_EXT.test(f.name));
+    if (audio) loadAudio(audio);
+    if (font) loadFont(font);
+    if (!zips.length && !images.length) {
+      if (videos.length) setStatus('Video clips are only supported in the desktop app — please add photos.', { error: true });
+      return;
+    }
+
+    stopPlayback();
+    setBusy('import');
+    setProgress(0);
+    const gen = libraryGeneration;
+    const results = [];
+    const tasks = [];
+    let skipped = 0, skippedVideos = videos.length, skippedHeic = 0;
+
+    try {
+      const mkTask = (getBlob, name) => {
+        const slot = results.length;
+        results.push(null);
+        tasks.push(async () => {
+          try {
+            const blob = await getBlob();
+            results[slot] = await processImage(blob, name);
+          } catch (_) {
+            skipped++;
+            if (/\.(heic|heif)$/i.test(name)) skippedHeic++;
+          }
+        });
+      };
+
+      for (const f of images.sort((a, b) => a.name.localeCompare(b.name))) mkTask(() => Promise.resolve(f), f.name);
+
+      if (zips.length) {
+        if (typeof JSZip === 'undefined') throw new Error('The ZIP library failed to load (offline?). You can still select individual photos.');
+        for (const z of zips) {
+          setStatus(`Opening ${z.name}…`);
+          let zip;
+          try {
+            zip = await JSZip.loadAsync(z);
+          } catch (e) {
+            throw new Error(`"${z.name}" isn't a readable ZIP archive (${e.message || e}).`);
+          }
+          const entries = Object.values(zip.files)
+            .filter((e) => !e.dir)
+            .filter((e) => !e.name.includes('__MACOSX') && !e.name.split('/').pop().startsWith('.'))
+            .sort((a, b) => a.name.localeCompare(b.name));
+          for (const e of entries) {
+            if (VIDEO_EXT.test(e.name)) { skippedVideos++; continue; }
+            if (!IMAGE_EXT.test(e.name)) continue;
+            const ext = e.name.split('.').pop().toLowerCase();
+            mkTask(async () => new Blob([await e.async('arraybuffer')], { type: MIME_BY_EXT[ext] || '' }), e.name);
+          }
+        }
+      }
+
+      if (!tasks.length) throw new Error('No photos found. Add .jpg / .png / .webp images (or a ZIP containing them).');
+
+      setStatus(`Decoding & downscaling ${tasks.length} photos…`);
+      await runPool(tasks, IMPORT_CONCURRENCY, (done, total) => {
+        setProgress((done / total) * 100);
+        if (done % 3 === 0 || done === total) setStatus(`Decoding & downscaling photos… ${done} / ${total}`);
+      });
+
+      const fresh = results.filter(Boolean);
+      if (state.cancelRequested || gen !== libraryGeneration) {
+        fresh.forEach((it) => it.thumb.close?.());
+        setStatus('Import cancelled.');
+        setProgress(0);
+        return;
+      }
+      if (!fresh.length) {
+        throw new Error(skippedHeic
+          ? 'None of the photos could be decoded — this browser can\'t read .HEIC. Re-export from iCloud as "Most Compatible" (JPEG) or use the desktop app.'
+          : 'None of the photos could be decoded by this browser.');
+      }
+
+      state.items.push(...fresh);
+      state.skipped += skipped;
+      state.skippedVideos += skippedVideos;
+      state.skippedHeic += skippedHeic;
+      clearDecoded();
+      updateLibraryText();
+      refreshModel();
+      const extra = [];
+      if (skipped) extra.push(`${skipped} skipped${skippedHeic ? ` (${skippedHeic} HEIC)` : ''}`);
+      if (skippedVideos) extra.push(`${skippedVideos} video clip${skippedVideos > 1 ? 's' : ''} ignored`);
+      setStatus(`Added ${fresh.length} photos.${extra.length ? ' ' + extra.join(' · ') + '.' : ''} Press ▶ to preview or Export.`);
+      setProgress(100);
+    } catch (e) {
+      setStatus(e.message || String(e), { error: true });
+      setProgress(0);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  function updateLibraryText() {
+    const n = state.items.length;
+    ui.clear.hidden = n === 0;
+    if (!n) { ui.library.textContent = 'No photos loaded yet.'; return; }
+    const parts = [`<b>${n}</b> photo${n === 1 ? '' : 's'} ready`];
+    if (state.skipped) parts.push(`${state.skipped} skipped`);
+    if (state.skippedVideos) parts.push(`${state.skippedVideos} clips ignored`);
+    ui.library.innerHTML = parts.join(' · ');
+  }
+
+  function clearLibrary() {
+    if (state.busy) return;
+    stopPlayback();
+    libraryGeneration++;
+    clearDecoded();
+    state.items.forEach((it) => it.thumb.close?.());
+    state.items = [];
+    state.skipped = state.skippedVideos = state.skippedHeic = 0;
+    updateLibraryText();
+    refreshModel();
+    setProgress(0);
+    setStatus('Library cleared.');
+  }
+
+  async function loadAudio(file) {
+    try {
+      stopPlayback();
+      $('audioName').textContent = `Decoding ${file.name}…`;
+      const buf = await file.arrayBuffer();
+      const ac = getAudioCtx();
+      const audioBuffer = await new Promise((res, rej) => {
+        const p = ac.decodeAudioData(buf, res, rej); // callback form for older Safari
+        if (p && p.catch) p.catch(rej);
+      });
+      state.audioBuffer = audioBuffer;
+      state.audioName = file.name;
+      $('audioName').textContent = `${file.name} · ${fmtTime(audioBuffer.duration)}`;
+      $('audioName').classList.add('set');
+      $('audioName').title = file.name;
+      checkAudioStart();
+    } catch (e) {
+      state.audioBuffer = null;
+      $('audioName').textContent = 'Optional music track…';
+      $('audioName').classList.remove('set');
+      setStatus(`Couldn't decode "${file.name}" — try an .mp3 or .wav.`, { error: true });
+    }
+  }
+
+  function checkAudioStart() {
+    if (!state.audioBuffer || !cfgCache || cfgCache.audioStartError) return;
+    if (cfgCache.audioStart >= state.audioBuffer.duration) {
+      setStatus(`Song start (${fmtTime(cfgCache.audioStart)}) is past the end of the track (${fmtTime(state.audioBuffer.duration)}).`, { error: true });
+    }
+  }
+
+  async function loadFont(file) {
+    try {
+      const face = new FontFace('RecapCustom', await file.arrayBuffer());
+      await face.load();
+      document.fonts.add(face);
+      state.fontLoaded = true;
+      $('fontName').textContent = file.name;
+      $('fontName').classList.add('set');
+      queueStillRedraw();
+    } catch (e) {
+      setStatus(`Couldn't load font "${file.name}".`, { error: true });
+    }
+  }
+
+  // ===========================================================================
+  // EXPORT (canvas.captureStream + Web Audio + MediaRecorder, realtime)
+  // ===========================================================================
+  function pickRecorderFormat() {
+    if (typeof MediaRecorder === 'undefined' || !HTMLCanvasElement.prototype.captureStream) return null;
+    const candidates = [
+      ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'mp4', 'MP4 · H.264'],
+      ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'mp4', 'MP4 · H.264'],
+      ['video/mp4;codecs=avc1', 'mp4', 'MP4 · H.264'],
+      ['video/mp4', 'mp4', 'MP4'],
+      ['video/webm;codecs=vp9,opus', 'webm', 'WebM · VP9'],
+      ['video/webm;codecs=vp8,opus', 'webm', 'WebM · VP8'],
+      ['video/webm', 'webm', 'WebM'],
+    ];
+    for (const [mime, ext, label] of candidates) {
+      try { if (MediaRecorder.isTypeSupported(mime)) return { mime, ext, label }; } catch (_) {}
+    }
+    return { mime: '', ext: 'webm', label: 'WebM' };
+  }
+  const recorderFormat = pickRecorderFormat();
+
+  let exportJob = null;
+  let lastDownloadUrl = null;
+
+  async function exportVideo() {
+    if (state.busy) return;
+    if (!recorderFormat) {
+      setStatus('This browser can\'t record canvas video (no MediaRecorder). Try Chrome, Edge, Firefox or Safari 14.1+.', { error: true });
+      return;
+    }
+    refreshModel();
+    const cfg = cfgCache, words = wordsCache, tl = state.timeline;
+    if (cfg.audioStartError) { setStatus(cfg.audioStartError, { error: true }); return; }
+    if (!state.items.length) { setStatus('Add a ZIP of photos (or select some images) first.', { error: true }); return; }
+    if (state.audioBuffer && cfg.audioStart >= state.audioBuffer.duration) { checkAudioStart(); return; }
+
+    stopPlayback();
+    setBusy('export');
+    setProgress(0);
+    setStatus('Preparing first frames…');
+
+    const job = { cancelled: false, recorder: null, clock: null };
+    exportJob = job;
+    const chunks = [];
+    let hiddenWarned = false;
+
+    try {
+      await waitForPrefetch(tl, 0);
+      renderFrame(0, cfg, tl, words);
+      if (job.cancelled) throw new DOMException('cancelled', 'AbortError');
+
+      const stream = canvas.captureStream(cfg.fps);
+      let audioDest = null;
+      if (state.audioBuffer) {
+        const ac = getAudioCtx();
+        if (ac.state === 'suspended') await ac.resume();
+        audioDest = ac.createMediaStreamDestination();
+        audioDest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+      }
+
+      const opts = { videoBitsPerSecond: cfg.fps >= 60 ? 16_000_000 : 10_000_000 };
+      if (recorderFormat.mime) opts.mimeType = recorderFormat.mime;
+      if (audioDest) opts.audioBitsPerSecond = 192_000;
+      let recorder;
+      try { recorder = new MediaRecorder(stream, opts); }
+      catch (_) { recorder = new MediaRecorder(stream); } // some browsers reject bitrate/mime hints
+      job.recorder = recorder;
+      recorder.ondataavailable = (e) => { if (e.data && e.data.size) chunks.push(e.data); };
+      const stopped = new Promise((res, rej) => {
+        recorder.onstop = res;
+        recorder.onerror = (e) => rej(e.error || new Error('MediaRecorder error'));
+      });
+      stopped.catch(() => {}); // surfaced via the await below
+
+      recorder.start(500);
+      await sleep(60); // let the recorder grab the first frame before the music starts
+      const dests = audioDest ? [audioDest, getAudioCtx().destination] : [];
+      job.clock = await startClock(0, cfg, dests);
+
+      await new Promise((resolve) => {
+        const loop = () => {
+          if (job.cancelled) return resolve();
+          const t = job.clock.now();
+          if (t >= tl.duration) {
+            renderFrame(tl.duration - 1e-6, cfg, tl, words);
+            return resolve();
+          }
+          renderFrame(Math.max(0, t), cfg, tl, words);
+          setProgress((t / tl.duration) * 100);
+          ui.time.textContent = fmtTime(t);
+          if (document.hidden && !hiddenWarned) {
+            hiddenWarned = true;
+            setStatus('⚠ Tab is hidden — browsers pause drawing in background tabs, so the video may stutter. Keep this tab visible.', { error: true });
+          } else if (!hiddenWarned) {
+            setStatus(`Recording ${fmtTime(t)} / ${fmtTime(tl.duration)} in real time — keep this tab visible…`);
+          }
+          requestAnimationFrame(loop);
+        };
+        requestAnimationFrame(loop);
+      });
+
+      await sleep(job.cancelled ? 0 : 250); // flush the final frames
+      job.clock.stop();
+      if (recorder.state !== 'inactive') recorder.stop();
+      await stopped;
+      stream.getTracks().forEach((t) => t.stop());
+      if (audioDest) audioDest.disconnect();
+      if (job.cancelled) throw new DOMException('cancelled', 'AbortError');
+
+      const type = recorder.mimeType || recorderFormat.mime || 'video/webm';
+      const ext = /mp4/.test(type) ? 'mp4' : 'webm';
+      const blob = new Blob(chunks, { type });
+      if (!blob.size) throw new Error('The recorder produced an empty file.');
+      if (lastDownloadUrl) URL.revokeObjectURL(lastDownloadUrl);
+      lastDownloadUrl = URL.createObjectURL(blob);
+      const filename = `year_recap.${ext}`;
+      const a = document.createElement('a');
+      a.href = lastDownloadUrl;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setProgress(100);
+      setStatus(`Done! ${(blob.size / 1048576).toFixed(1)} MB ${ext.toUpperCase()} — <a href="${lastDownloadUrl}" download="${filename}">download again</a>`, { html: true });
+    } catch (e) {
+      if (job.clock) job.clock.stop();
+      if (job.recorder && job.recorder.state !== 'inactive') { try { job.recorder.stop(); } catch (_) {} }
+      setProgress(0);
+      if (e && e.name === 'AbortError') setStatus('Export cancelled.');
+      else setStatus('Export failed: ' + (e && e.message ? e.message : String(e)), { error: true });
+    } finally {
+      exportJob = null;
+      setBusy(null);
+      setScrubTime(0);
+    }
+  }
+
+  function cancel() {
+    if (state.busy === 'export' && exportJob) {
+      exportJob.cancelled = true;
+      setStatus('Cancelling…');
+    } else if (state.busy === 'import') {
+      state.cancelRequested = true;
+      setStatus('Cancelling import…');
+    }
+    ui.cancelBtn.disabled = true;
+  }
+
+  function setBusy(kind) {
+    state.busy = kind;
+    state.cancelRequested = false;
+    const busy = !!kind;
+    document.querySelectorAll('#controls input, #controls button').forEach((el) => {
+      if (el.id === 'clearBtn') return;
+      el.disabled = busy;
+    });
+    ui.clear.disabled = busy;
+    ui.drop.style.pointerEvents = busy ? 'none' : '';
+    ui.drop.style.opacity = busy ? '0.55' : '';
+    ui.exportBtn.disabled = busy;
+    ui.exportBtn.textContent = kind === 'export' ? 'Recording…' : kind === 'import' ? 'Importing…' : 'Export 9:16 Video';
+    ui.cancelBtn.disabled = !busy;
+  }
+
+  // ===========================================================================
+  // WIRING
+  // ===========================================================================
+  function initSeg(id, key) {
+    const seg = $(id);
+    seg.querySelectorAll('button').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        if (state.busy) return;
+        state[key] = parseInt(btn.dataset.val, 10);
+        seg.querySelectorAll('button').forEach((b) => b.classList.toggle('active', b === btn));
+        refreshModel();
+      });
+    });
+  }
+  initSeg('cyclesSeg', 'cycles');
+  initSeg('fpsSeg', 'fps');
+
+  let modelTimer = null;
+  document.querySelectorAll('#controls input[type="text"], #controls input[type="number"]').forEach((el) => {
+    el.addEventListener('input', () => {
+      clearTimeout(modelTimer);
+      modelTimer = setTimeout(() => {
+        refreshModel();
+        if (el.id === 'audioStart') checkAudioStart();
+      }, 120);
+    });
+  });
+
+  ui.scrub.addEventListener('input', () => {
+    if (state.playing) stopPlayback();
+    setScrubTime((parseInt(ui.scrub.value, 10) / 1000) * state.timeline.duration);
+  });
+  ui.playBtn.addEventListener('click', togglePlay);
+  ui.exportBtn.addEventListener('click', exportVideo);
+  ui.cancelBtn.addEventListener('click', cancel);
+  ui.clear.addEventListener('click', clearLibrary);
+
+  const mediaInput = $('mediaInput'), audioInput = $('audioInput'), fontInput = $('fontInput');
+  ui.drop.addEventListener('click', () => mediaInput.click());
+  ui.drop.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); mediaInput.click(); } });
+  mediaInput.addEventListener('change', () => { importFiles(mediaInput.files); mediaInput.value = ''; });
+  $('audioBtn').addEventListener('click', () => audioInput.click());
+  audioInput.addEventListener('change', () => { if (audioInput.files[0]) loadAudio(audioInput.files[0]); audioInput.value = ''; });
+  $('fontBtn').addEventListener('click', () => fontInput.click());
+  fontInput.addEventListener('change', () => { if (fontInput.files[0]) loadFont(fontInput.files[0]); fontInput.value = ''; });
+
+  // Whole-window drag & drop
+  let dragDepth = 0;
+  window.addEventListener('dragenter', (e) => { e.preventDefault(); if (!state.busy) { dragDepth++; ui.drop.classList.add('drag'); } });
+  window.addEventListener('dragleave', (e) => { e.preventDefault(); dragDepth = Math.max(0, dragDepth - 1); if (!dragDepth) ui.drop.classList.remove('drag'); });
+  window.addEventListener('dragover', (e) => { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = state.busy ? 'none' : 'copy'; });
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    dragDepth = 0;
+    ui.drop.classList.remove('drag');
+    if (!state.busy && e.dataTransfer) importFiles(e.dataTransfer.files);
+  });
+
+  window.addEventListener('keydown', (e) => {
+    if (e.code === 'Space' && !/^(INPUT|BUTTON|TEXTAREA)$/.test(document.activeElement?.tagName || '') && document.activeElement !== ui.drop) {
+      e.preventDefault();
+      togglePlay();
+    }
+  });
+  window.addEventListener('beforeunload', (e) => {
+    if (state.busy) { e.preventDefault(); e.returnValue = ''; }
+  });
+
+  // Fit the preview canvas to the largest exact 9:16 box inside its frame.
+  const frameEl = canvas.parentElement;
+  const fitCanvas = () => {
+    const { width, height } = frameEl.getBoundingClientRect();
+    const w = Math.floor(Math.min(width, (height * 9) / 16));
+    canvas.style.width = Math.max(0, w) + 'px';
+    canvas.style.height = Math.max(0, Math.floor((w * 16) / 9)) + 'px';
+  };
+  if ('ResizeObserver' in window) new ResizeObserver(fitCanvas).observe(frameEl);
+  window.addEventListener('resize', fitCanvas);
+  fitCanvas();
+
+  // Boot
+  ui.fmt.textContent = recorderFormat ? `● ${recorderFormat.label}` : '● no recorder';
+  if (!recorderFormat) ui.fmt.style.color = '#FCA5A5';
+  refreshModel();
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(queueStillRedraw);
+  window.addEventListener('load', () => {
+    if (typeof JSZip === 'undefined') {
+      setStatus('ZIP support failed to load (offline or blocked CDN) — you can still click the drop zone and select photos directly.', { error: true });
+    }
+  });
+
+  // Exposed for automated smoke tests; harmless for users.
+  window.__recap = { state, importFiles, refreshModel, renderFrame: (t) => renderFrame(t, cfgCache, state.timeline, wordsCache), parseTimeToSeconds };
+})();
+</script>
+</body>
+</html>
